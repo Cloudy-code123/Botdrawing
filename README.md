@@ -1,4 +1,4 @@
-# Auto Paint Robot
+# Auto Paint Robot.
 
 The app offers a pencil-sketch drawing mode:
 
