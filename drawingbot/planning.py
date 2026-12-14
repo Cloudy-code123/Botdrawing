@@ -324,7 +324,6 @@ def plan_drawing(path, style, quality):
     enabled_stages = STYLES[style]
     plan = {}
     is_color = "Color" in style
-    is_anime = "Anime" in style or "Illustration" in style
 
     low, high = _adaptive_canny(gray, sigma=0.30)
     clean_edges = cv2.morphologyEx(
@@ -360,21 +359,17 @@ def plan_drawing(path, style, quality):
         cv2.bitwise_and(fine, mask), 6, 0.75, wobble=0.15)
 
     plan[3] = _hair_strokes(
-        gray, 110 if is_anime else 105,
-        max(6 if is_anime else 5, int((7 if is_anime else 6.2) * spacing_factor)))
+        gray, 105,
+        max(5, int(6.2 * spacing_factor)))
 
-    if is_anime:
-        plan[4] = _hatch(soft, 45, 11 * spacing_factor, 190)
-        plan[5] = _hatch(soft, 135, 9 * spacing_factor, 100)
-    else:
-        plan[4] = (
-            _hatch(soft, 45, 8.2 * spacing_factor, 195)
-            + _hatch(soft, 135, 10.2 * spacing_factor, 155)
-        )
-        plan[5] = (
-            _hatch(soft, 135, 6.3 * spacing_factor, 115)
-            + _hatch(soft, 20, 5.6 * spacing_factor, 65)
-        )
+    plan[4] = (
+        _hatch(soft, 45, 8.2 * spacing_factor, 195)
+        + _hatch(soft, 135, 10.2 * spacing_factor, 155)
+    )
+    plan[5] = (
+        _hatch(soft, 135, 6.3 * spacing_factor, 115)
+        + _hatch(soft, 20, 5.6 * spacing_factor, 65)
+    )
 
     plan[6] = _contour_paths(
         cv2.Canny(gray, 70, 160), 14, 1.1, wobble=0.16)
