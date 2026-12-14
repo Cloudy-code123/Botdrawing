@@ -53,7 +53,6 @@ def adaptive_line_width(stage, points, image_width, image_height):
 
 
 def _path_direction(path):
-    """Average direction vector of a path (for better ordering)."""
     if len(path) < 2:
         return np.array([1.0, 0.0])
     vec = path[-1] - path[0]
@@ -63,7 +62,7 @@ def _path_direction(path):
     return vec / norm
 
 
-def _order_paths(paths, limit=4000):
+def _order_paths(paths, limit=4500):
     """Order paths for fewer long jumps and more continuous flow."""
     paths = sorted(paths, key=len, reverse=True)[:limit]
     if not paths:
@@ -73,7 +72,7 @@ def _order_paths(paths, limit=4000):
         path = np.asarray(path, dtype=np.float64)
         if len(path) >= 2:
             keep = np.r_[True, np.linalg.norm(
-                np.diff(path, axis=0), axis=1) >= 0.6]
+                np.diff(path, axis=0), axis=1) >= 0.55]
             path = path[keep]
             if len(path) >= 2:
                 cleaned.append(path)
@@ -92,11 +91,10 @@ def _order_paths(paths, limit=4000):
     for _ in range(len(paths)):
         ds = np.linalg.norm(starts - cur, axis=1)
         de = np.linalg.norm(ends - cur, axis=1)
-        # Prefer continuing in a similar direction (pen-lift cost)
         dir_cost_s = 1.0 - np.clip(np.sum(dirs * cur_dir, axis=1), -1, 1)
         dir_cost_e = 1.0 - np.clip(np.sum(-dirs * cur_dir, axis=1), -1, 1)
-        cost_s = ds + 18.0 * dir_cost_s
-        cost_e = de + 18.0 * dir_cost_e
+        cost_s = ds + 22.0 * dir_cost_s
+        cost_e = de + 22.0 * dir_cost_e
         cost_s[used] = cost_e[used] = 1e18
         i = int(np.argmin(np.minimum(cost_s, cost_e)))
         if cost_s[i] <= cost_e[i]:
@@ -111,15 +109,14 @@ def _order_paths(paths, limit=4000):
     return out
 
 
-def _smooth_path(points, iterations=2, strength=0.25):
-    """Gentle Chaikin-style smoothing that preserves overall shape."""
+def _smooth_path(points, iterations=2, strength=0.2):
+    """Gentle smoothing that preserves important shape."""
     points = np.asarray(points, dtype=np.float32)
     if len(points) < 3:
         return points.astype(np.float64)
 
-    # Light simplification first to remove pure noise
     points = cv2.approxPolyDP(
-        points.reshape(-1, 1, 2), 0.55, False
+        points.reshape(-1, 1, 2), 0.45, False
     ).reshape(-1, 2)
     if len(points) < 3:
         return points.astype(np.float64)
@@ -129,7 +126,6 @@ def _smooth_path(points, iterations=2, strength=0.25):
             break
         smoothed = [points[0]]
         for start, end in zip(points[:-1], points[1:]):
-            # Weighted toward the endpoints so detail is not lost
             smoothed.append(start * (1 - strength) + end * strength)
             smoothed.append(start * strength + end * (1 - strength))
         smoothed.append(points[-1])
@@ -137,32 +133,28 @@ def _smooth_path(points, iterations=2, strength=0.25):
     return points.astype(np.float64)
 
 
-def _add_hand_wobble(points, amplitude=0.35):
-    """Add subtle human-like micro-wobble along the path."""
+def _add_hand_wobble(points, amplitude=0.25):
+    """Subtle continuous hand wobble (kept small for accuracy)."""
     points = np.asarray(points, dtype=np.float64)
     if len(points) < 3 or amplitude <= 0:
         return points
 
     segments = np.diff(points, axis=0)
     lengths = np.linalg.norm(segments, axis=1)
-    # Perpendicular unit vectors
     normals = np.zeros_like(segments)
     for i, (dx, dy) in enumerate(segments):
         length = lengths[i]
         if length > 1e-6:
             normals[i] = (-dy / length, dx / length)
 
-    # Smooth random offsets so wobble is continuous, not pure noise
     n = len(points)
     noise = np.zeros(n)
     noise[1:-1] = np.random.normal(0, amplitude, n - 2)
-    # Light blur of the noise itself
     for _ in range(2):
         noise[1:-1] = 0.25 * noise[:-2] + 0.5 * noise[1:-1] + 0.25 * noise[2:]
 
     result = points.copy()
     for i in range(1, n - 1):
-        # Blend normals of neighboring segments
         nrm = normals[i - 1] if i - 1 < len(normals) else normals[-1]
         if i < len(normals):
             nrm = 0.5 * nrm + 0.5 * normals[i]
@@ -170,26 +162,38 @@ def _add_hand_wobble(points, amplitude=0.35):
     return result
 
 
-def _contour_paths(edges, min_len, eps):
+def _contour_paths(edges, min_len, eps, wobble=0.22):
     contours, _ = cv2.findContours(
         edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     result = []
     for contour in contours:
         if len(contour) >= min_len:
-            # Milder approximation keeps more accurate shape
             approx = cv2.approxPolyDP(
-                contour, max(0.8, eps * 0.65), False).reshape(-1, 2)
+                contour, max(0.6, eps * 0.55), False).reshape(-1, 2)
             if len(approx) >= 2:
-                smoothed = _smooth_path(approx, iterations=2, strength=0.22)
-                # Small hand wobble only on longer strokes
-                if len(smoothed) >= 6:
-                    smoothed = _add_hand_wobble(smoothed, amplitude=0.28)
-                result.append(smoothed)
+                smoothed = _smooth_path(approx, iterations=2, strength=0.18)
+                if len(smoothed) >= 5 and wobble > 0:
+                    smoothed = _add_hand_wobble(smoothed, amplitude=wobble)
+                # Drop extremely short noisy strokes
+                if len(smoothed) >= 2:
+                    length = np.sum(np.linalg.norm(
+                        np.diff(smoothed, axis=0), axis=1))
+                    if length >= 4.0:
+                        result.append(smoothed)
     return _order_paths(result)
 
 
+def _adaptive_canny(gray, sigma=0.33):
+    """Auto Canny thresholds based on image median (works better on anime + photos)."""
+    v = float(np.median(gray))
+    lower = int(max(0, (1.0 - sigma) * v))
+    upper = int(min(255, (1.0 + sigma) * v))
+    lower = max(12, lower)
+    upper = max(lower + 30, upper)
+    return lower, upper
+
+
 def _hatch(gray, angle, spacing, threshold):
-    """Organic hatching with slight length and angle variation."""
     height, width = gray.shape
     radians = math.radians(angle)
     direction = np.array([math.cos(radians), math.sin(radians)])
@@ -199,8 +203,7 @@ def _hatch(gray, angle, spacing, threshold):
     centre = np.array([width / 2, height / 2])
     strokes, offset, flip = [], -diagonal / 2, False
     while offset < diagonal / 2:
-        # Slight angle jitter per hatch line
-        local_angle = radians + random.uniform(-0.04, 0.04)
+        local_angle = radians + random.uniform(-0.035, 0.035)
         local_dir = np.array([math.cos(local_angle), math.sin(local_angle)])
         points = centre + normal * offset + ts[:, None] * local_dir
         xi = points[:, 0].round().astype(int)
@@ -213,31 +216,26 @@ def _hatch(gray, angle, spacing, threshold):
         for start, end in zip(indices[::2], indices[1::2]):
             current = start
             while current < end:
-                # More varied segment lengths (human-like)
-                next_point = min(end, current + random.randint(14, 48))
+                next_point = min(end, current + random.randint(16, 44))
                 if next_point - current >= 4:
                     segment = points[[current, next_point - 1]].copy()
-                    # Tiny perpendicular wobble so lines are not perfectly straight
                     mid = 0.5 * (segment[0] + segment[1])
-                    wobble = normal * random.uniform(-0.6, 0.6)
-                    segment[0] = segment[0] * 0.97 + mid * 0.03 + wobble * 0.3
-                    segment[1] = segment[1] * 0.97 + mid * 0.03 - wobble * 0.3
+                    wobble = normal * random.uniform(-0.45, 0.45)
+                    segment[0] = segment[0] * 0.98 + mid * 0.02 + wobble * 0.25
+                    segment[1] = segment[1] * 0.98 + mid * 0.02 - wobble * 0.25
                     strokes.append(segment[::-1] if flip else segment)
                 if next_point >= end:
                     break
                 current = next_point - random.randint(1, 3)
         flip = not flip
-        offset += spacing * random.uniform(0.75, 1.25)
+        offset += spacing * random.uniform(0.78, 1.22)
     return strokes
 
 
 def _hair_strokes(gray, threshold, step):
-    """Flow-field guided short strokes for hair / texture."""
-    blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 2))
-    gx = cv2.GaussianBlur(
-        cv2.Sobel(blurred, cv2.CV_32F, 1, 0), (0, 0), 4)
-    gy = cv2.GaussianBlur(
-        cv2.Sobel(blurred, cv2.CV_32F, 0, 1), (0, 0), 4)
+    blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 1.8))
+    gx = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 1, 0), (0, 0), 3.5)
+    gy = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 0, 1), (0, 0), 3.5)
     height, width = gray.shape
     result = []
     for y in range(0, height, step):
@@ -247,23 +245,33 @@ def _hair_strokes(gray, threshold, step):
             px = x + random.uniform(-1, 1) * step / 2
             py = y + random.uniform(-1, 1) * step / 2
             points = [(px, py)]
-            length = random.randint(4, 8)
+            length = random.randint(4, 7)
             for _ in range(length):
                 xi = int(min(max(px, 0), width - 1))
                 yi = int(min(max(py, 0), height - 1))
                 angle = math.atan2(gy[yi, xi], gx[yi, xi]) + math.pi / 2
-                # Slight random walk so strokes are not rigid
-                angle += random.uniform(-0.25, 0.25)
-                step_len = random.uniform(2.2, 3.8)
+                angle += random.uniform(-0.2, 0.2)
+                step_len = random.uniform(2.4, 3.6)
                 px += step_len * math.cos(angle)
                 py += step_len * math.sin(angle)
                 points.append((px, py))
             arr = np.array(points, dtype=np.float64)
             if len(arr) >= 3:
-                arr = _add_hand_wobble(arr, amplitude=0.4)
+                arr = _add_hand_wobble(arr, amplitude=0.3)
             result.append(arr)
     random.shuffle(result)
     return result
+
+
+def _center_detail_mask(gray):
+    """Fallback detail region when face detection fails (common on anime)."""
+    h, w = gray.shape
+    mask = np.zeros_like(gray)
+    # Focus on upper-central area where face/eyes usually are
+    y1, y2 = int(h * 0.12), int(h * 0.62)
+    x1, x2 = int(w * 0.18), int(w * 0.82)
+    mask[y1:y2, x1:x2] = 255
+    return mask
 
 
 def plan_drawing(path, style, quality):
@@ -277,53 +285,78 @@ def plan_drawing(path, style, quality):
     image = cv2.resize(
         image, (int(width * scale), int(height * scale)),
         interpolation=cv2.INTER_AREA)
-    gray = cv2.createCLAHE(2.0, (8, 8)).apply(
+    gray = cv2.createCLAHE(2.2, (8, 8)).apply(
         cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
     height, width = gray.shape
-    soft = cv2.GaussianBlur(gray, (0, 0), 1.2)
+    soft = cv2.GaussianBlur(gray, (0, 0), 1.1)
     enabled_stages = STYLES[style]
     plan = {}
+    is_anime_style = "Anime" in style or "Illustration" in style
 
-    # Stronger, cleaner composition edges
+    # Adaptive edges for composition
+    low, high = _adaptive_canny(gray, sigma=0.30)
     clean_edges = cv2.morphologyEx(
-        cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 5.5), 18, 50),
+        cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 4.5), low, high),
         cv2.MORPH_CLOSE,
         np.ones((3, 3), dtype=np.uint8),
     )
-    plan[0] = _contour_paths(clean_edges, 48, 4.2)
-    plan[1] = _contour_paths(cv2.Canny(soft, 45, 120), 20, 1.7)
+    plan[0] = _contour_paths(clean_edges, 42, 3.6, wobble=0.18)
 
+    # Outlines
+    low2, high2 = _adaptive_canny(soft, sigma=0.28)
+    plan[1] = _contour_paths(
+        cv2.Canny(soft, max(20, low2), high2), 16, 1.4, wobble=0.2)
+
+    # Facial / central detail
     face_edges = []
     cascade = cv2.CascadeClassifier(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     faces = cascade.detectMultiScale(
-        gray, 1.1, 5, minSize=(width // 8, height // 8))
+        gray, 1.08, 4, minSize=(max(24, width // 10), max(24, height // 10)))
+    mask = np.zeros_like(gray)
     if len(faces):
-        mask = np.zeros_like(gray)
-        for (face_x, face_y, face_width, face_height) in faces:
-            # Slightly expand face region for better detail capture
-            pad_x = int(face_width * 0.08)
-            pad_y = int(face_height * 0.08)
-            y1 = max(0, face_y - pad_y)
-            y2 = min(height, face_y + face_height + pad_y)
-            x1 = max(0, face_x - pad_x)
-            x2 = min(width, face_x + face_width + pad_x)
+        for (fx, fy, fw, fh) in faces:
+            pad_x = int(fw * 0.12)
+            pad_y = int(fh * 0.14)
+            y1 = max(0, fy - pad_y)
+            y2 = min(height, fy + fh + pad_y)
+            x1 = max(0, fx - pad_x)
+            x2 = min(width, fx + fw + pad_x)
             mask[y1:y2, x1:x2] = 255
-        fine = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 30, 90)
-        face_edges = _contour_paths(cv2.bitwise_and(fine, mask), 7, 0.9)
+    else:
+        # Anime faces often fail Haar — use central region fallback
+        mask = _center_detail_mask(gray)
+
+    fine = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 25, 80)
+    face_edges = _contour_paths(
+        cv2.bitwise_and(fine, mask), 6, 0.75, wobble=0.15)
     plan[2] = face_edges
 
-    plan[3] = _hair_strokes(
-        gray, 105, max(5, int(6.5 * spacing_factor)))
-    plan[4] = (
-        _hatch(soft, 45, 8.5 * spacing_factor, 195)
-        + _hatch(soft, 135, 10.5 * spacing_factor, 155)
-    )
-    plan[5] = (
-        _hatch(soft, 135, 6.5 * spacing_factor, 115)
-        + _hatch(soft, 20, 5.8 * spacing_factor, 65)
-    )
-    plan[6] = _contour_paths(cv2.Canny(gray, 85, 180), 20, 1.3)
+    # Hair / texture (lighter on anime style)
+    if is_anime_style:
+        plan[3] = _hair_strokes(
+            gray, 115, max(7, int(8 * spacing_factor)))
+    else:
+        plan[3] = _hair_strokes(
+            gray, 105, max(5, int(6.2 * spacing_factor)))
+
+    # Shading — reduced for anime/illustration (flat colors)
+    if is_anime_style:
+        plan[4] = _hatch(soft, 45, 11 * spacing_factor, 190)
+        plan[5] = _hatch(soft, 135, 9 * spacing_factor, 100)
+    else:
+        plan[4] = (
+            _hatch(soft, 45, 8.2 * spacing_factor, 195)
+            + _hatch(soft, 135, 10.2 * spacing_factor, 155)
+        )
+        plan[5] = (
+            _hatch(soft, 135, 6.3 * spacing_factor, 115)
+            + _hatch(soft, 20, 5.6 * spacing_factor, 65)
+        )
+
+    # Final fine details
+    plan[6] = _contour_paths(
+        cv2.Canny(gray, 70, 160), 14, 1.1, wobble=0.16)
 
     strokes = [
         (stage, points)
