@@ -35,7 +35,6 @@ LINE_WIDTH_RANGES = {
 
 STYLES = {
     "Realistic Pencil Portrait": [0, 1, 2, 3, 4, 5, 6],
-    "Anime / Illustration":      [0, 1, 2, 3, 6],
     "Color Drawing":             [0, 1, 2, 7, 6],
     "Light Sketch":              [0, 1, 2, 4, 6],
     "Contour Drawing":           [0, 1, 2, 6],
