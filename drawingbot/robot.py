@@ -1,5 +1,6 @@
 """Background Paint-control thread."""
 
+import math
 import os
 import random
 import threading
@@ -30,6 +31,64 @@ from .windows import (
 
 class Stopped(Exception):
     """Raised when the user requests that the drawing stop."""
+
+
+def _curvature_at(points, index):
+    """Simple discrete curvature estimate at a point index."""
+    n = len(points)
+    if n < 3 or index <= 0 or index >= n - 1:
+        return 0.0
+    a = points[index] - points[index - 1]
+    b = points[index + 1] - points[index]
+    la = np.linalg.norm(a)
+    lb = np.linalg.norm(b)
+    if la < 1e-6 or lb < 1e-6:
+        return 0.0
+    # Angle change
+    cos_theta = np.clip(np.dot(a, b) / (la * lb), -1.0, 1.0)
+    angle = math.acos(cos_theta)
+    return angle / max(la + lb, 1e-6)
+
+
+def _densify_with_human_feel(mapped, base_step):
+    """Create denser points with easing and micro-tremor."""
+    if len(mapped) < 2:
+        return list(mapped)
+
+    dense = [mapped[0].copy()]
+    for i in range(len(mapped) - 1):
+        start = mapped[i]
+        end = mapped[i + 1]
+        dist = float(np.linalg.norm(end - start))
+        if dist < 0.5:
+            continue
+
+        # More points on longer / curvier segments
+        count = max(1, int(dist / max(base_step, 0.8)))
+        # Look at local curvature to slow down (more samples)
+        curv = _curvature_at(mapped, i)
+        if curv > 0.04:
+            count = max(count, int(count * (1.0 + min(curv * 8, 2.5))))
+
+        for j in range(1, count + 1):
+            t = j / count
+            # Slight ease-in / ease-out (smoothstep)
+            te = t * t * (3.0 - 2.0 * t)
+            point = start + (end - start) * te
+
+            # Micro hand tremor (very small)
+            if 0.05 < t < 0.95:
+                tremor = random.uniform(0.12, 0.38)
+                # Perpendicular jitter
+                dx, dy = end - start
+                length = math.hypot(dx, dy) or 1.0
+                nx, ny = -dy / length, dx / length
+                point = point + np.array([
+                    nx * random.uniform(-tremor, tremor),
+                    ny * random.uniform(-tremor, tremor),
+                ])
+            dense.append(point)
+    return dense
 
 
 class Robot(threading.Thread):
@@ -187,30 +246,47 @@ class Robot(threading.Thread):
                     self.paint_hwnd, brush_size, last_brush_size)
                 last_brush_size = brush_size
 
-            mapped = points * scale + (offset_x, offset_y)
+            mapped = points * scale + np.array([offset_x, offset_y])
 
-            dense = [mapped[0]]
-            for start, end in zip(mapped[:-1], mapped[1:]):
-                count = max(1, int(np.linalg.norm(end - start) // step))
-                for index in range(1, count + 1):
-                    dense.append(start + (end - start) * index / count)
-
+            dense = _densify_with_human_feel(mapped, step)
             dense = [clamp(*point) for point in dense]
+
+            if len(dense) < 2:
+                continue
 
             start_x, start_y = dense[0]
             mouse_move(start_x, start_y)
-            time.sleep(0.003)
+            # Tiny hesitation before starting a stroke (human)
+            time.sleep(random.uniform(0.008, 0.022))
             mouse_down(start_x, start_y)
 
             try:
-                for x, y in dense[1:]:
+                prev = dense[0]
+                for idx, (x, y) in enumerate(dense[1:]):
                     self._check(pen=True)
                     mouse_move(x, y)
-                    time.sleep(max(
-                        random.uniform(delay_min, delay_max), 0.006))
+
+                    # Speed depends on local step length and curvature
+                    dist = math.hypot(x - prev[0], y - prev[1])
+                    # Base delay from config
+                    delay = random.uniform(delay_min, delay_max)
+
+                    # Slow down on sharp turns / short segments
+                    if dist < step * 0.7:
+                        delay *= random.uniform(1.15, 1.45)
+                    elif dist > step * 1.8:
+                        delay *= random.uniform(0.75, 0.95)
+
+                    # Occasional micro-pause (thinking / adjusting)
+                    if random.random() < 0.012:
+                        delay += random.uniform(0.015, 0.04)
+
+                    time.sleep(max(delay, 0.004))
+                    prev = (x, y)
             finally:
                 mouse_up()
 
+            # Natural pause between strokes
             if pause_max > 0:
                 time.sleep(random.uniform(pause_min, pause_max))
 
