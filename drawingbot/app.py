@@ -11,11 +11,7 @@ from tkinter import filedialog, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from .config import (
-    QUALITY,
-    SPEEDS,
-    STYLES,
-)
+from .config import QUALITY, SPEEDS, STYLES
 from .planning import plan_drawing, render_preview
 from .robot import Robot
 from .windows import focus_paint
@@ -25,8 +21,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Auto Sketch Robot")
-        self.geometry("600x760")
-        self.minsize(520, 640)
+        self.geometry("620x790")
+        self.minsize(540, 660)
 
         self.q = queue.Queue()
         self.robot = None
@@ -37,6 +33,8 @@ class App(tk.Tk):
         self._plan_seq = 0
         self._plan_busy = False
         self._plan_pending = None
+        self._orig_photo = None
+        self._plan_photo = None
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         padding = dict(padx=12, pady=5)
@@ -45,18 +43,28 @@ class App(tk.Tk):
             self, text="Upload Image (JPG / PNG / BMP / WebP)",
             command=self._pick).pack(fill="x", **padding)
 
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, **padding)
+        self.tab_preview = ttk.Frame(self.notebook)
+        self.tab_original = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_preview, text="Planned Drawing Preview")
+        self.notebook.add(self.tab_original, text="Original Image")
+
         self.preview = ttk.Label(
-            self, text="No image loaded", anchor="center", relief="groove")
-        self.preview.pack(fill="both", expand=True, **padding)
-        self._tkimg = None
+            self.tab_preview, text="No image loaded", anchor="center")
+        self.preview.pack(fill="both", expand=True)
+
+        self.original_view = ttk.Label(
+            self.tab_original, text="No image loaded", anchor="center")
+        self.original_view.pack(fill="both", expand=True)
 
         self.info_l = ttk.Label(self, text="")
         self.info_l.pack(anchor="w", padx=12)
 
         options = ttk.Frame(self)
         options.pack(fill="x", **padding)
-        self.style_v = tk.StringVar(value="Color Drawing")
-        self.speed_v = tk.StringVar(value="Human")
+        self.style_v = tk.StringVar(value="Color Painting")
+        self.speed_v = tk.StringVar(value="Normal")
         self.quality_v = tk.StringVar(value="Standard")
         for row, (label, variable, values) in enumerate([
             ("Style", self.style_v, list(STYLES)),
@@ -98,8 +106,8 @@ class App(tk.Tk):
         self.status_l = ttk.Label(
             self,
             text="Upload a photo, then click Start Drawing.\n"
-            "The robot will open Paint and draw automatically.",
-            wraplength=560)
+            "The robot will open Paint, pick colors, and draw automatically.",
+            wraplength=580)
         self.status_l.pack(anchor="w", padx=12, pady=(0, 10))
 
         self.after(80, self._poll)
@@ -148,7 +156,7 @@ class App(tk.Tk):
         self.wait_window(dialog)
         return result["value"]
 
-    def _show_message(self, title, prompt, kind="error"):
+    def _show_message(self, title, prompt):
         dialog = tk.Toplevel(self)
         dialog.title(title)
         dialog.transient(self)
@@ -191,9 +199,12 @@ class App(tk.Tk):
             self._show_message("Error", f"Cannot open image:\n{exc}")
             return
         self.image_path = path
-        image.thumbnail((500, 320))
-        self._tkimg = ImageTk.PhotoImage(image)
-        self.preview.config(image=self._tkimg, text="")
+        image.thumbnail((520, 340))
+        self._orig_photo = ImageTk.PhotoImage(image)
+        self.original_view.config(image=self._orig_photo, text="")
+        self._plan_photo = self._orig_photo
+        self.preview.config(image=self._plan_photo, text="")
+        self.notebook.select(self.tab_preview)
         self._replan()
 
     def _replan(self):
@@ -211,21 +222,20 @@ class App(tk.Tk):
         self._plan_seq += 1
         seq = self._plan_seq
         self._plan_busy = True
-        self.status_l.config(text="Analysing photo…")
+        self.status_l.config(text="Analysing photo and matching colors…")
         self.b_start.config(state="disabled")
         self.update_idletasks()
 
         def worker():
             try:
                 strokes, dimensions = plan_drawing(path, style, quality)
-                preview = render_preview(strokes, *dimensions)
-                total_points = 0
-                for stroke in strokes:
-                    pts = stroke[1] if len(stroke) >= 2 else []
-                    total_points += len(pts)
+                preview = render_preview(
+                    strokes, *dimensions, max_size=(520, 340))
+                total_points = sum(len(s[1]) for s in strokes)
+                used_colors = {s[2] for s in strokes if len(s) >= 3}
                 self.q.put((
                     "planned", seq, strokes, dimensions, preview,
-                    total_points))
+                    total_points, len(used_colors)))
             except Exception as exc:
                 self.q.put(("plan_error", seq, str(exc)))
 
@@ -233,16 +243,16 @@ class App(tk.Tk):
 
     def _start(self):
         if not self.image_path:
-            self._show_message("No image", "Upload a photo first.", "warning")
+            self._show_message("No image", "Upload a photo first.")
             return
         if not self.strokes:
             self._replan()
             return
 
         prompt = (
-            "The robot will open Paint and draw with mouse strokes.\n\n"
-            "Press ESC at any time to stop. Press SPACE to pause or "
-            "resume."
+            "The robot will open Paint, maximize it, switch colors "
+            "automatically, and draw live.\n\n"
+            "Press ESC at any time to stop. Press SPACE to pause or resume."
         )
         if not self._ask_yes_no("Start", prompt):
             return
@@ -260,8 +270,9 @@ class App(tk.Tk):
              max(1, int(height * preview_scale))),
             "white",
         )
-        self._tkimg = ImageTk.PhotoImage(blank)
-        self.preview.config(image=self._tkimg, text="")
+        self._plan_photo = ImageTk.PhotoImage(blank)
+        self.preview.config(image=self._plan_photo, text="")
+        self.notebook.select(self.tab_preview)
         self.stage_l.config(text="Stage: Preparing…")
         self.eta_l.config(text="Remaining: calculating…")
         self.status_l.config(
@@ -329,22 +340,24 @@ class App(tk.Tk):
                         text=f"Remaining: {seconds // 3600}h "
                         f"{seconds % 3600 // 60}m {seconds % 60}s")
                     if len(message) > 3:
-                        self._tkimg = ImageTk.PhotoImage(
+                        self._plan_photo = ImageTk.PhotoImage(
                             Image.fromarray(message[3]))
-                        self.preview.config(image=self._tkimg, text="")
+                        self.preview.config(image=self._plan_photo, text="")
                 elif kind in ("planned", "plan_error"):
                     self._plan_busy = False
                     if message[1] == self._plan_seq:
                         if kind == "planned":
-                            _, _, strokes, dimensions, preview, total = message
+                            (_, _, strokes, dimensions, preview,
+                             total, color_count) = message
                             self.strokes = strokes
                             self.stroke_dim = dimensions
-                            self._tkimg = ImageTk.PhotoImage(preview)
-                            self.preview.config(image=self._tkimg, text="")
+                            self._plan_photo = ImageTk.PhotoImage(preview)
+                            self.preview.config(image=self._plan_photo, text="")
                             self.info_l.config(
-                                text=f"{len(strokes)} strokes  •  "
-                                f"{total:,} points  "
-                                f"•  {dimensions[0]}×{dimensions[1]} px")
+                                text=f"{color_count} colors  •  "
+                                f"{len(strokes):,} strokes  •  "
+                                f"{total:,} points  •  "
+                                f"{dimensions[0]}×{dimensions[1]} px")
                             self.status_l.config(
                                 text="Ready — click Start Drawing.")
                         else:
