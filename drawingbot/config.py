@@ -36,10 +36,13 @@ STYLES = {
     "Contour Drawing":           [0, 1, 2, 6],
 }
 
+# step (pixels), (delay_min, delay_max), (pause_min, pause_max)
+# Human profile uses smaller steps + more variable delays for natural feel.
 SPEEDS = {
-    "Normal":  (3, (0.006, 0.012), (0.01, 0.04)),
-    "Fast":    (4, (0.004, 0.008), (0.0,  0.01)),
-    "Slow":    (2, (0.012, 0.020), (0.03, 0.12)),
+    "Normal":  (2.5, (0.005, 0.014), (0.008, 0.045)),
+    "Fast":    (3.5, (0.003, 0.009), (0.0,  0.015)),
+    "Slow":    (1.8, (0.010, 0.022), (0.025, 0.11)),
+    "Human":   (2.0, (0.006, 0.018), (0.015, 0.07)),
 }
 
 QUALITY = {

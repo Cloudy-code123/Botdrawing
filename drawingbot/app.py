@@ -56,7 +56,7 @@ class App(tk.Tk):
         options = ttk.Frame(self)
         options.pack(fill="x", **padding)
         self.style_v = tk.StringVar(value="Realistic Pencil Portrait")
-        self.speed_v = tk.StringVar(value="Normal")
+        self.speed_v = tk.StringVar(value="Human")
         self.quality_v = tk.StringVar(value="Standard")
         for row, (label, variable, values) in enumerate([
             ("Style", self.style_v, list(STYLES)),
