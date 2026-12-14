@@ -55,7 +55,7 @@ class App(tk.Tk):
 
         options = ttk.Frame(self)
         options.pack(fill="x", **padding)
-        self.style_v = tk.StringVar(value="Realistic Pencil Portrait")
+        self.style_v = tk.StringVar(value="Color Drawing")
         self.speed_v = tk.StringVar(value="Human")
         self.quality_v = tk.StringVar(value="Standard")
         for row, (label, variable, values) in enumerate([
@@ -219,7 +219,10 @@ class App(tk.Tk):
             try:
                 strokes, dimensions = plan_drawing(path, style, quality)
                 preview = render_preview(strokes, *dimensions)
-                total_points = sum(len(stroke[-1]) for stroke in strokes)
+                total_points = 0
+                for stroke in strokes:
+                    pts = stroke[1] if len(stroke) >= 2 else []
+                    total_points += len(pts)
                 self.q.put((
                     "planned", seq, strokes, dimensions, preview,
                     total_points))
@@ -237,8 +240,7 @@ class App(tk.Tk):
             return
 
         prompt = (
-            "The robot will open Paint and draw an approximate pencil "
-            "sketch with mouse strokes.\n\n"
+            "The robot will open Paint and draw with mouse strokes.\n\n"
             "Press ESC at any time to stop. Press SPACE to pause or "
             "resume."
         )
