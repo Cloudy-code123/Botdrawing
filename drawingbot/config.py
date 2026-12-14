@@ -32,12 +32,12 @@ LINE_WIDTH_RANGES = {
 
 STYLES = {
     "Realistic Pencil Portrait": [0, 1, 2, 3, 4, 5, 6],
+    "Anime / Illustration":      [0, 1, 2, 3, 6],
     "Light Sketch":              [0, 1, 2, 4, 6],
     "Contour Drawing":           [0, 1, 2, 6],
 }
 
 # step (pixels), (delay_min, delay_max), (pause_min, pause_max)
-# Human profile uses smaller steps + more variable delays for natural feel.
 SPEEDS = {
     "Normal":  (2.5, (0.005, 0.014), (0.008, 0.045)),
     "Fast":    (3.5, (0.003, 0.009), (0.0,  0.015)),
@@ -47,6 +47,6 @@ SPEEDS = {
 
 QUALITY = {
     "Draft":    (420, 1.6),
-    "Standard": (600, 1.2),
-    "High":     (800, 1.0),
+    "Standard": (640, 1.15),
+    "High":     (900, 0.95),
 }
