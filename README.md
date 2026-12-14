@@ -1,4 +1,4 @@
-# Auto Paint Robot.
+# Auto Paint Robot
 
 The app offers a pencil-sketch drawing mode:
 
@@ -8,6 +8,23 @@ The app offers a pencil-sketch drawing mode:
 Line width adjusts automatically: broad composition and fill strokes are
 thicker, while fine details are thinner. Brush thickness is also estimated
 from each stroke's length and complexity before it is sent to Paint.
+
+## Recent improvements (human-like drawing)
+
+The drawing engine now aims for a more natural, hand-drawn look:
+
+- **Better contour accuracy** – milder simplification + gentle smoothing so
+  important edges and facial features are preserved.
+- **Smarter stroke ordering** – paths are ordered with direction awareness to
+  reduce long pen lifts and create more continuous flow.
+- **Organic hatching & hair** – slight angle/length variation and micro-wobble
+  instead of perfectly straight mechanical lines.
+- **Human-like mouse movement**:
+  - Curvature-aware speed (slows on sharp turns)
+  - Subtle hand tremor / micro-jitter
+  - Ease-in / ease-out on stroke segments
+  - Occasional micro-pauses
+- New **Human** speed profile (default) tuned for natural timing.
 
 ## Requirements
 
@@ -19,7 +36,7 @@ Install the dependencies and start the app from this folder:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\ .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python bot.py
 ```
@@ -35,15 +52,15 @@ The application window is named **Auto Sketch Robot** so it cannot be
 mistaken for Microsoft Paint during window detection.
 
 1. Upload a JPG, JPEG, PNG, BMP, or WebP image.
-2. The **Pencil Sketch (Approximate)** mode creates a blank Paint canvas sized
+2. Choose Style, Speed (try **Human**), and Quality.
+3. The **Pencil Sketch (Approximate)** mode creates a blank Paint canvas sized
    to fit the drawing and traces contours, details, texture, and tonal
-   hatching. Style, speed, and quality adjust the sketch.
-3. Click **Start Drawing** and confirm.
+   hatching.
+4. Click **Start Drawing** and confirm.
 
 Sketch mode detects the blank canvas in Paint and traces the planned strokes
 inside it. Appearance is approximate and the process is algorithmic, not AI
-generated. Sketches are not automatically saved. The original-image mode
-opens the uploaded file unchanged and does not draw.
+generated. Sketches are not automatically saved.
 
 ## Controls and safety
 - **Pause / Resume**: use the app buttons or press **Space** while sketching.
