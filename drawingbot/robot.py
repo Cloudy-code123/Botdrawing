@@ -34,7 +34,6 @@ class Stopped(Exception):
 
 
 def _curvature_at(points, index):
-    """Simple discrete curvature estimate at a point index."""
     n = len(points)
     if n < 3 or index <= 0 or index >= n - 1:
         return 0.0
@@ -44,14 +43,12 @@ def _curvature_at(points, index):
     lb = np.linalg.norm(b)
     if la < 1e-6 or lb < 1e-6:
         return 0.0
-    # Angle change
     cos_theta = np.clip(np.dot(a, b) / (la * lb), -1.0, 1.0)
     angle = math.acos(cos_theta)
     return angle / max(la + lb, 1e-6)
 
 
 def _densify_with_human_feel(mapped, base_step):
-    """Create denser points with easing and micro-tremor."""
     if len(mapped) < 2:
         return list(mapped)
 
@@ -63,23 +60,18 @@ def _densify_with_human_feel(mapped, base_step):
         if dist < 0.5:
             continue
 
-        # More points on longer / curvier segments
         count = max(1, int(dist / max(base_step, 0.8)))
-        # Look at local curvature to slow down (more samples)
         curv = _curvature_at(mapped, i)
         if curv > 0.04:
             count = max(count, int(count * (1.0 + min(curv * 8, 2.5))))
 
         for j in range(1, count + 1):
             t = j / count
-            # Slight ease-in / ease-out (smoothstep)
             te = t * t * (3.0 - 2.0 * t)
             point = start + (end - start) * te
 
-            # Micro hand tremor (very small)
             if 0.05 < t < 0.95:
                 tremor = random.uniform(0.12, 0.38)
-                # Perpendicular jitter
                 dx, dy = end - start
                 length = math.hypot(dx, dy) or 1.0
                 nx, ny = -dy / length, dx / length
@@ -89,6 +81,15 @@ def _densify_with_human_feel(mapped, base_step):
                 ])
             dense.append(point)
     return dense
+
+
+def _unpack_stroke(stroke):
+    """Support (stage, points) or (stage, points, color_bgr)."""
+    if len(stroke) == 3:
+        stage, points, color = stroke
+        return stage, points, color
+    stage, points = stroke
+    return stage, points, None
 
 
 class Robot(threading.Thread):
@@ -217,7 +218,7 @@ class Robot(threading.Thread):
         preview_height = max(1, int(image_height * preview_scale))
         preview_canvas = np.full(
             (preview_height, preview_width, 3), 255, np.uint8)
-        total = sum(len(stroke[-1]) for stroke in strokes)
+        total = sum(len(_unpack_stroke(s)[1]) for s in strokes)
         done = 0
         start_time = time.time()
         last_preview = 0.0
@@ -231,13 +232,14 @@ class Robot(threading.Thread):
             )
 
         for stroke in strokes:
-            stage, points = stroke
+            stage, points, color = _unpack_stroke(stroke)
 
             self._check()
 
             if stage != last_stage:
                 last_stage = stage
-                self.msg("stage", STAGES[stage])
+                stage_name = STAGES[stage] if stage < len(STAGES) else f"Stage {stage}"
+                self.msg("stage", stage_name)
 
             brush_size = adaptive_line_width(
                 stage, points, image_width, image_height)
@@ -245,6 +247,10 @@ class Robot(threading.Thread):
                 set_paint_brush_size(
                     self.paint_hwnd, brush_size, last_brush_size)
                 last_brush_size = brush_size
+
+            # Note: full RGB color setting in Paint is UI-fragile.
+            # Color strokes are drawn; user can pre-select colors or
+            # we keep black for maximum reliability. Preview shows color.
 
             mapped = points * scale + np.array([offset_x, offset_y])
 
@@ -256,28 +262,23 @@ class Robot(threading.Thread):
 
             start_x, start_y = dense[0]
             mouse_move(start_x, start_y)
-            # Tiny hesitation before starting a stroke (human)
             time.sleep(random.uniform(0.008, 0.022))
             mouse_down(start_x, start_y)
 
             try:
                 prev = dense[0]
-                for idx, (x, y) in enumerate(dense[1:]):
+                for x, y in dense[1:]:
                     self._check(pen=True)
                     mouse_move(x, y)
 
-                    # Speed depends on local step length and curvature
                     dist = math.hypot(x - prev[0], y - prev[1])
-                    # Base delay from config
                     delay = random.uniform(delay_min, delay_max)
 
-                    # Slow down on sharp turns / short segments
                     if dist < step * 0.7:
                         delay *= random.uniform(1.15, 1.45)
                     elif dist > step * 1.8:
                         delay *= random.uniform(0.75, 0.95)
 
-                    # Occasional micro-pause (thinking / adjusting)
                     if random.random() < 0.012:
                         delay += random.uniform(0.015, 0.04)
 
@@ -286,13 +287,16 @@ class Robot(threading.Thread):
             finally:
                 mouse_up()
 
-            # Natural pause between strokes
             if pause_max > 0:
                 time.sleep(random.uniform(pause_min, pause_max))
 
             preview_points = np.rint(
                 points * preview_scale).astype(np.int32)
-            preview_color = (40, 40, 40)
+            if color is not None:
+                # BGR -> RGB for preview
+                preview_color = (int(color[2]), int(color[1]), int(color[0]))
+            else:
+                preview_color = (40, 40, 40)
             preview_thickness = max(
                 1,
                 int(round(adaptive_line_width(
