@@ -1,75 +1,37 @@
 # Auto Paint Robot
 
-The app offers a pencil-sketch drawing mode:
+Automatically opens Microsoft Paint, detects the drawing canvas and toolbar controls, switches brush/pencil tools and colors, and draws your image stroke-by-stroke while you watch.
 
-- **Pencil Sketch (Approximate)** draws the original monochrome pencil-style
-  sketch on a blank Paint canvas.
+## Drawing Styles
 
-Line width adjusts automatically: broad composition and fill strokes are
-thicker, while fine details are thinner. Brush thickness is also estimated
-from each stroke's length and complexity before it is sent to Paint.
+- **Color Painting (Default)** – Segments the image in perceptual CIELAB color space, matches Paint's 20-color palette with two-tone optical cross-hatch blending (for skin tones, soft gradients, and natural hues), paints underpainting fills from light to dark, and draws crisp ink outlines & focal details on top.
+- **Realistic Pencil Portrait** – Multi-stage monochrome graphite sketch with smooth bilateral tonal shading, tangent-flow hair/texture strokes, and zero-wobble focal details.
+- **Light Sketch** – Clean contours with subtle tonal shading.
+- **Contour Drawing** – Crisp structural and focal line art.
 
-## Recent improvements (human-like drawing)
+## Key Features
 
-The drawing engine now aims for a more natural, hand-drawn look:
-
-- **Better contour accuracy** – milder simplification + gentle smoothing so
-  important edges and facial features are preserved.
-- **Smarter stroke ordering** – paths are ordered with direction awareness to
-  reduce long pen lifts and create more continuous flow.
-- **Organic hatching & hair** – slight angle/length variation and micro-wobble
-  instead of perfectly straight mechanical lines.
-- **Human-like mouse movement**:
-  - Curvature-aware speed (slows on sharp turns)
-  - Subtle hand tremor / micro-jitter
-  - Ease-in / ease-out on stroke segments
-  - Occasional micro-pauses
-- New **Human** speed profile (default) tuned for natural timing.
+- **Automatic Paint Integration**: Locates `mspaint.exe` (including Windows 11 Store Paint), maximizes the window for full palette access, and discovers the exact canvas and toolbar coordinates via Windows UI Automation (with screenshot/window fallbacks).
+- **Real Color & Tool Switching**: Automatically selects `Brushes` for broad color fills, `Pencil` for sharp line work, adjusts brush thickness per stroke, and clicks Paint's color swatches in painter's order.
+- **High-Accuracy Planning**: Honors EXIF orientation and PNG transparency, uses bilateral filtering to keep edges crisp without background noise, and keeps focal/facial details sharp.
+- **Live Progress Preview**: Displays both the **Planned Drawing Preview** and **Original Image** tabs, updating live as strokes are drawn.
 
 ## Requirements
 
-- Windows with Microsoft Paint installed
+- Windows 10 / 11 with Microsoft Paint installed
 - Python 3.10 or later
-- The packages listed in `requirements.txt`
-
-Install the dependencies and start the app from this folder:
+- Packages listed in `requirements.txt`
 
 ```powershell
 python -m venv .venv
-.\ .venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python bot.py
 ```
 
-The code is organized in the `drawingbot` package: `app.py` contains the GUI,
-`planning.py` analyzes images and creates strokes, `robot.py` manages drawing,
-`windows.py` handles Paint and Windows input, and `config.py` holds shared
-drawing settings. `bot.py` remains the app entry point.
+## Controls and Safety
 
-## Using the app
-
-The application window is named **Auto Sketch Robot** so it cannot be
-mistaken for Microsoft Paint during window detection.
-
-1. Upload a JPG, JPEG, PNG, BMP, or WebP image.
-2. Choose Style, Speed (try **Human**), and Quality.
-3. The **Pencil Sketch (Approximate)** mode creates a blank Paint canvas sized
-   to fit the drawing and traces contours, details, texture, and tonal
-   hatching.
-4. Click **Start Drawing** and confirm.
-
-Sketch mode detects the blank canvas in Paint and traces the planned strokes
-inside it. Appearance is approximate and the process is algorithmic, not AI
-generated. Sketches are not automatically saved.
-
-## Controls and safety
-- **Pause / Resume**: use the app buttons or press **Space** while sketching.
-- **Stop**: press **Esc** or use the app's STOP button.
-- **Emergency stop**: move the mouse to a screen corner to trigger PyAutoGUI's
-  fail-safe. The mouse button is released when the drawing thread exits.
-- If Paint loses focus during sketch mode, drawing pauses to avoid sending
-  strokes to another window. If you inspect the app preview, use **Resume** to
-  bring Paint back and continue, or switch to Paint and press **Space**.
-- Closing the app requests a safe stop and waits for the drawing thread to
-  release the mouse before exiting.
-- Keep Paint unobstructed while a sketch is being drawn.
+- **Pause / Resume**: App buttons or **Space** bar.
+- **Stop**: **Esc** key or app **STOP** button.
+- **Emergency Stop**: Move the mouse to any screen corner (PyAutoGUI fail-safe).
+- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window.
