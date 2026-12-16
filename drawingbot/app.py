@@ -79,7 +79,6 @@ class App(tk.Tk):
                 options, textvariable=variable, values=values,
                 state="readonly")
             combo.grid(row=row, column=1, sticky="ew")
-            # Speed only affects live drawing, not planning — skip replan lag
             if label in ("Style", "Quality"):
                 combo.bind(
                     "<<ComboboxSelected>>",
@@ -115,3 +114,296 @@ class App(tk.Tk):
         self.status_l.pack(anchor="w", padx=12, pady=(0, 10))
 
         self.after(80, self._poll)
+
+    def _schedule_replan(self, immediate=False):
+        if not self.image_path:
+            return
+        if self._replan_after_id is not None:
+            try:
+                self.after_cancel(self._replan_after_id)
+            except Exception:
+                pass
+            self._replan_after_id = None
+        delay_ms = 0 if immediate else 280
+        self._replan_after_id = self.after(delay_ms, self._replan)
+
+    def _replan(self):
+        self._replan_after_id = None
+        if not self.image_path:
+            return
+        key = (self.image_path, self.style_v.get(), self.quality_v.get())
+        if key == self._last_planned_key and self.strokes is not None and not self._plan_busy:
+            return
+        self._plan_pending = key
+        if self._plan_busy:
+            self._plan_seq += 1
+            self.status_l.config(text="Updating plan…")
+        self._launch_plan()
+
+    def _pick(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.webp")])
+        if not path:
+            return
+        try:
+            with Image.open(path) as source:
+                image = ImageOps.exif_transpose(source)
+                preview = image.copy()
+                preview.thumbnail((520, 340), Image.Resampling.BILINEAR)
+        except Exception as exc:
+            self._show_message("Error", f"Cannot open image:\n{exc}")
+            return
+        self.image_path = path
+        self._last_planned_key = None
+        self._orig_photo = ImageTk.PhotoImage(preview)
+        self.original_view.config(image=self._orig_photo, text="")
+        self._plan_photo = self._orig_photo
+        self.preview.config(image=self._plan_photo, text="")
+        self.info_l.config(text="Planning strokes…")
+        self.notebook.select(self.tab_preview)
+        self._schedule_replan(immediate=True)
+
+    def _launch_plan(self):
+        if self._plan_busy or not self._plan_pending:
+            return
+        path, style, quality = self._plan_pending
+        self._plan_pending = None
+        self._plan_seq += 1
+        seq = self._plan_seq
+        self._plan_busy = True
+        self.status_l.config(text="Analysing photo and matching colors…")
+        self.b_start.config(state="disabled")
+
+        def worker():
+            try:
+                strokes, dimensions = plan_drawing(path, style, quality)
+                if seq != self._plan_seq:
+                    self.q.put(("plan_superseded", seq))
+                    return
+                preview = render_preview(
+                    strokes, *dimensions, max_size=(520, 340))
+                total_points = sum(len(s[1]) for s in strokes)
+                used_colors = {s[2] for s in strokes if len(s) >= 3}
+                self.q.put((
+                    "planned", seq, strokes, dimensions, preview,
+                    total_points, len(used_colors), path, style, quality))
+            except Exception as exc:
+                self.q.put(("plan_error", seq, str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _ask_yes_no(self, title, prompt):
+        result = {"value": False}
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(padx=18, pady=14)
+        ttk.Label(dialog, text=prompt, wraplength=430, justify="left").pack(
+            fill="x", pady=(0, 16))
+        buttons = ttk.Frame(dialog)
+        buttons.pack(fill="x", pady=(4, 0))
+
+        def accept():
+            result["value"] = True
+            dialog.destroy()
+
+        def decline():
+            result["value"] = False
+            dialog.destroy()
+
+        ttk.Button(buttons, text="Yes", width=10, command=accept).pack(side="left")
+        ttk.Button(buttons, text="No", width=10, command=decline).pack(side="right")
+        dialog.bind("<Return>", lambda event: accept())
+        dialog.bind("<Escape>", lambda event: decline())
+        dialog.protocol("WM_DELETE_WINDOW", decline)
+        dialog.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dialog.grab_set()
+        dialog.focus_force()
+        self.wait_window(dialog)
+        return result["value"]
+
+    def _show_message(self, title, prompt):
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.configure(padx=18, pady=14)
+        ttk.Label(dialog, text=prompt, wraplength=430, justify="left").pack(
+            fill="x", pady=(0, 16))
+
+        def close():
+            dialog.destroy()
+
+        ttk.Button(dialog, text="OK", width=10, command=close).pack(anchor="e")
+        dialog.bind("<Return>", lambda event: close())
+        dialog.bind("<Escape>", lambda event: close())
+        dialog.protocol("WM_DELETE_WINDOW", close)
+        dialog.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dialog.grab_set()
+        dialog.focus_force()
+        self.wait_window(dialog)
+
+    def _start(self):
+        if not self.image_path:
+            self._show_message("No image", "Upload a photo first.")
+            return
+        if not self.strokes:
+            self._replan()
+            return
+        prompt = (
+            "The robot will open Paint, maximize it, switch colors "
+            "automatically, and draw live.\n\n"
+            "Press ESC at any time to stop. Press SPACE to pause or resume."
+        )
+        if not self._ask_yes_no("Start", prompt):
+            return
+        config = dict(
+            strokes=self.strokes,
+            dim=self.stroke_dim,
+            speed=self.speed_v.get(),
+        )
+        width, height = self.stroke_dim
+        preview_scale = min(500 / width, 320 / height, 1.0)
+        blank = Image.new(
+            "RGB",
+            (max(1, int(width * preview_scale)),
+             max(1, int(height * preview_scale))),
+            "white",
+        )
+        self._plan_photo = ImageTk.PhotoImage(blank)
+        self.preview.config(image=self._plan_photo, text="")
+        self.notebook.select(self.tab_preview)
+        self.stage_l.config(text="Stage: Preparing…")
+        self.eta_l.config(text="Remaining: calculating…")
+        self.status_l.config(
+            text="Drawing strokes live in Paint and updating the preview.")
+        self.robot = Robot(config, self.q)
+        self.robot.start()
+        self.b_start.config(state="disabled")
+        self.b_pause.config(state="normal")
+        self.b_stop.config(state="normal")
+        self.bar["value"] = 0
+
+    def _pause(self):
+        if self.robot and self.robot.is_alive():
+            self.robot.pause()
+            self.b_pause.config(state="disabled")
+            self.b_resume.config(state="normal")
+            self.status_l.config(
+                text="Paused. Press Resume or SPACE to continue.")
+
+    def _resume(self):
+        if self.robot and self.robot.is_alive():
+            if (self.robot.paint_hwnd
+                    and not focus_paint(self.robot.paint_hwnd)):
+                self._show_message(
+                    "Paint not focused",
+                    "Could not return to Paint. Bring it to the foreground "
+                    "and try Resume again.",
+                )
+                return
+            self.robot.resume()
+            self.b_pause.config(state="normal")
+            self.b_resume.config(state="disabled")
+            self.status_l.config(text="Resumed.")
+
+    def _stop(self):
+        if self.robot and self.robot.is_alive():
+            self.robot.stop()
+            self.status_l.config(text="Stopping…")
+            self.b_stop.config(state="disabled")
+
+    def _finish(self):
+        self.b_start.config(state="normal")
+        for button in (self.b_pause, self.b_resume, self.b_stop):
+            button.config(state="disabled")
+
+    def _poll(self):
+        try:
+            while True:
+                message = self.q.get_nowait()
+                kind = message[0]
+                if kind in ("status", "paused", "resumed"):
+                    self.status_l.config(text=message[1])
+                    if kind == "paused":
+                        self.b_pause.config(state="disabled")
+                        self.b_resume.config(state="normal")
+                    elif kind == "resumed":
+                        self.b_pause.config(state="normal")
+                        self.b_resume.config(state="disabled")
+                elif kind == "stage":
+                    self.stage_l.config(text=f"Stage: {message[1]}")
+                elif kind == "progress":
+                    self.bar["value"] = message[1]
+                    seconds = int(message[2])
+                    self.eta_l.config(
+                        text=f"Remaining: {seconds // 3600}h "
+                        f"{seconds % 3600 // 60}m {seconds % 60}s")
+                    if len(message) > 3:
+                        self._plan_photo = ImageTk.PhotoImage(
+                            Image.fromarray(message[3]))
+                        self.preview.config(image=self._plan_photo, text="")
+                elif kind == "plan_superseded":
+                    self._plan_busy = False
+                    if self._plan_pending:
+                        self._launch_plan()
+                    elif not (self.robot and self.robot.is_alive()):
+                        self.b_start.config(state="normal")
+                elif kind in ("planned", "plan_error"):
+                    self._plan_busy = False
+                    if message[1] == self._plan_seq:
+                        if kind == "planned":
+                            (_, _, strokes, dimensions, preview,
+                             total, color_count, path, style, quality) = message
+                            self.strokes = strokes
+                            self.stroke_dim = dimensions
+                            self._last_planned_key = (path, style, quality)
+                            self._plan_photo = ImageTk.PhotoImage(preview)
+                            self.preview.config(image=self._plan_photo, text="")
+                            self.info_l.config(
+                                text=f"{color_count} colors  •  "
+                                f"{len(strokes):,} strokes  •  "
+                                f"{total:,} points  •  "
+                                f"{dimensions[0]}×{dimensions[1]} px")
+                            self.status_l.config(
+                                text="Ready — click Start Drawing.")
+                        else:
+                            self.strokes = None
+                            self.status_l.config(text=f"Error: {message[2]}")
+                    if not (self.robot and self.robot.is_alive()):
+                        self.b_start.config(state="normal")
+                    if self._plan_pending:
+                        self._launch_plan()
+                elif kind == "done":
+                    self.status_l.config(text=message[1])
+                    self._finish()
+                elif kind == "error":
+                    self.status_l.config(text=f"Error: {message[1]}")
+                    self._finish()
+                    self._show_message("Error", message[1])
+        except queue.Empty:
+            pass
+        self.after(80, self._poll)
+
+    def _on_close(self):
+        if self.robot and self.robot.is_alive():
+            if self._closing:
+                return
+            self._closing = True
+            self.robot.stop()
+            self.after(100, self._wait_close)
+            return
+        self.destroy()
+
+    def _wait_close(self):
+        if self.robot and self.robot.is_alive():
+            self.after(100, self._wait_close)
+        else:
+            self.destroy()
