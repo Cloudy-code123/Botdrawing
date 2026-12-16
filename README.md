@@ -34,4 +34,4 @@ python bot.py
 - **Pause / Resume**: App buttons or **Space** bar.
 - **Stop**: **Esc** key or app **STOP** button.
 - **Emergency Stop**: Move the mouse to any screen corner (PyAutoGUI fail-safe).
-- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window.
+- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window
