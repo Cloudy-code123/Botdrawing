@@ -101,7 +101,10 @@ class App(tk.Tk):
             button.pack(side="left", expand=True, fill="x", padx=2)
 
         self.bar = ttk.Progressbar(self, maximum=1.0)
-        self.bar.pack(fill="x", padx=12, pady=(5, 12))
+        self.bar.pack(fill="x", **padding)
+        # Stage / Remaining / Ready status lines removed
+        self.status_l = ttk.Label(self, text="", wraplength=560)
+        self.status_l.pack(anchor="w", padx=12, pady=(0, 10))
 
         self.after(80, self._poll)
 
@@ -265,9 +268,9 @@ class App(tk.Tk):
              max(1, int(height * preview_scale))),
             "white",
         )
-        self._plan_photo = ImageTk.PhotoImage(blank)
-        self.preview.config(image=self._plan_photo, text="")
-        self.notebook.select(self.tab_preview)
+        self._tkimg = ImageTk.PhotoImage(blank)
+        self.preview.config(image=self._tkimg, text="")
+        self.status_l.config(text="")
         self.robot = Robot(config, self.q)
         self.robot.start()
         self.b_start.config(state="disabled")
@@ -343,10 +346,10 @@ class App(tk.Tk):
                             self._plan_photo = ImageTk.PhotoImage(preview)
                             self.preview.config(image=self._plan_photo, text="")
                             self.info_l.config(
-                                text=f"{color_count} colors  •  "
-                                f"{len(strokes):,} strokes  •  "
-                                f"{total:,} points  •  "
-                                f"{dimensions[0]}×{dimensions[1]} px")
+                                text=f"{len(strokes)} strokes  •  "
+                                f"{total:,} points  "
+                                f"•  {dimensions[0]}×{dimensions[1]} px")
+                            self.status_l.config(text="")
                         else:
                             self.strokes = None
                             self._show_message("Plan error", message[2])

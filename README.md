@@ -7,7 +7,7 @@ Automatically opens Microsoft Paint, detects the drawing canvas and toolbar cont
 - **Color Painting (Default)** – Segments the image in perceptual CIELAB color space, matches Paint's 20-color palette with two-tone optical cross-hatch blending (for skin tones, soft gradients, and natural hues), paints underpainting fills from light to dark, and draws crisp ink outlines & focal details on top.
 - **Realistic Pencil Portrait** – Multi-stage monochrome graphite sketch with smooth bilateral tonal shading, tangent-flow hair/texture strokes, and zero-wobble focal details.
 - **Light Sketch** – Clean contours with subtle tonal shading.
-- **Contour Drawing** – Crisp structural and focal line art.
+- **Contour Drawing** – Crisp structural and focal line art
 
 ## Key Features
 
@@ -34,4 +34,4 @@ python bot.py
 - **Pause / Resume**: App buttons or **Space** bar.
 - **Stop**: **Esc** key or app **STOP** button.
 - **Emergency Stop**: Move the mouse to any screen corner (PyAutoGUI fail-safe).
-- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window.
+- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window
