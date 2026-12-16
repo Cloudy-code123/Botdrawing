@@ -14,27 +14,27 @@ STAGES = [
 
 # Stage indices used as defaults for adaptive line width
 AUTO_LINE_WIDTHS = {
-    0: 4,  # Color Underpainting (broad fills)
+    0: 3,  # Color Underpainting (broad fills, still moderate)
     1: 2,  # Color Shading / Blending
-    2: 2,  # Composition
-    3: 2,  # Outlines
-    4: 1,  # Facial Details
+    2: 2,  # Composition structural lines
+    3: 1,  # Outlines — thin by default
+    4: 1,  # Facial Details — always fine
     5: 1,  # Hair & Texture
-    6: 2,  # Light Shading
+    6: 1,  # Light Shading
     7: 2,  # Dark Shading
-    8: 1,  # Final Details
+    8: 1,  # Final Details — always fine
 }
 
 LINE_WIDTH_RANGES = {
-    0: (3, 4),
-    1: (2, 3),
-    2: (2, 3),
+    0: (2, 4),
+    1: (1, 3),
+    2: (1, 3),
     3: (1, 2),
-    4: (1, 2),
+    4: (1, 1),  # force 1px for facial/focal accuracy
     5: (1, 2),
     6: (1, 2),
     7: (1, 3),
-    8: (1, 2),
+    8: (1, 1),  # force 1px for final accents
 }
 
 # Stage execution order per style (painter's order: fills first, crisp details last)
