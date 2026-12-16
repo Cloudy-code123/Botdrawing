@@ -14,26 +14,26 @@ STAGES = [
 
 # Stage indices used as defaults for adaptive line width
 AUTO_LINE_WIDTHS = {
-    0: 4,  # Color Underpainting (broad fills)
-    1: 2,  # Color Shading / Blending
+    0: 2,  # Color Underpainting (broad fills)
+    1: 1,  # Color Shading / Blending
     2: 2,  # Composition
     3: 2,  # Outlines
     4: 1,  # Facial Details
     5: 1,  # Hair & Texture
-    6: 2,  # Light Shading
-    7: 2,  # Dark Shading
+    6: 1,  # Light Shading
+    7: 1,  # Dark Shading
     8: 1,  # Final Details
 }
 
 LINE_WIDTH_RANGES = {
-    0: (3, 4),
-    1: (2, 3),
-    2: (2, 3),
+    0: (1, 3),
+    1: (1, 2),
+    2: (1, 3),
     3: (1, 2),
     4: (1, 2),
     5: (1, 2),
     6: (1, 2),
-    7: (1, 3),
+    7: (1, 2),
     8: (1, 2),
 }
 
@@ -55,7 +55,8 @@ SPEEDS = {
 QUALITY = {
     "Draft": (440, 1.5),
     "Standard": (640, 1.1),
-    "High": (880, 0.9),
+    "High": (1280, 0.9),
+    "Ultra": (1920, 0.75),
 }
 
 # Standard Windows 11 MS Paint 20-swatch toolbar palette (name, BGR tuple)

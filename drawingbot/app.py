@@ -65,7 +65,7 @@ class App(tk.Tk):
         options.pack(fill="x", **padding)
         self.style_v = tk.StringVar(value="Color Painting")
         self.speed_v = tk.StringVar(value="Normal")
-        self.quality_v = tk.StringVar(value="Standard")
+        self.quality_v = tk.StringVar(value="High")
         for row, (label, variable, values) in enumerate([
             ("Style", self.style_v, list(STYLES)),
             ("Speed", self.speed_v, list(SPEEDS)),
@@ -99,17 +99,6 @@ class App(tk.Tk):
 
         self.bar = ttk.Progressbar(self, maximum=1.0)
         self.bar.pack(fill="x", **padding)
-        self.stage_l = ttk.Label(self, text="Stage: —")
-        self.stage_l.pack(anchor="w", padx=12)
-        self.eta_l = ttk.Label(self, text="Remaining: —")
-        self.eta_l.pack(anchor="w", padx=12)
-        self.status_l = ttk.Label(
-            self,
-            text="Upload a photo, then click Start Drawing.\n"
-            "The robot will open Paint, pick colors, and draw automatically.",
-            wraplength=580)
-        self.status_l.pack(anchor="w", padx=12, pady=(0, 10))
-
         self.after(80, self._poll)
 
     def _ask_yes_no(self, title, prompt):
@@ -222,7 +211,6 @@ class App(tk.Tk):
         self._plan_seq += 1
         seq = self._plan_seq
         self._plan_busy = True
-        self.status_l.config(text="Analysing photo and matching colors…")
         self.b_start.config(state="disabled")
         self.update_idletasks()
 
@@ -273,10 +261,6 @@ class App(tk.Tk):
         self._plan_photo = ImageTk.PhotoImage(blank)
         self.preview.config(image=self._plan_photo, text="")
         self.notebook.select(self.tab_preview)
-        self.stage_l.config(text="Stage: Preparing…")
-        self.eta_l.config(text="Remaining: calculating…")
-        self.status_l.config(
-            text="Drawing strokes live in Paint and updating the preview.")
         self.robot = Robot(config, self.q)
         self.robot.start()
         self.b_start.config(state="disabled")
@@ -289,9 +273,6 @@ class App(tk.Tk):
             self.robot.pause()
             self.b_pause.config(state="disabled")
             self.b_resume.config(state="normal")
-            self.status_l.config(
-                text="Paused. Press Resume or SPACE to continue.")
-
     def _resume(self):
         if self.robot and self.robot.is_alive():
             if (self.robot.paint_hwnd
@@ -305,12 +286,10 @@ class App(tk.Tk):
             self.robot.resume()
             self.b_pause.config(state="normal")
             self.b_resume.config(state="disabled")
-            self.status_l.config(text="Resumed.")
 
     def _stop(self):
         if self.robot and self.robot.is_alive():
             self.robot.stop()
-            self.status_l.config(text="Stopping…")
             self.b_stop.config(state="disabled")
 
     def _finish(self):
@@ -324,21 +303,14 @@ class App(tk.Tk):
                 message = self.q.get_nowait()
                 kind = message[0]
                 if kind in ("status", "paused", "resumed"):
-                    self.status_l.config(text=message[1])
                     if kind == "paused":
                         self.b_pause.config(state="disabled")
                         self.b_resume.config(state="normal")
                     elif kind == "resumed":
                         self.b_pause.config(state="normal")
                         self.b_resume.config(state="disabled")
-                elif kind == "stage":
-                    self.stage_l.config(text=f"Stage: {message[1]}")
                 elif kind == "progress":
                     self.bar["value"] = message[1]
-                    seconds = int(message[2])
-                    self.eta_l.config(
-                        text=f"Remaining: {seconds // 3600}h "
-                        f"{seconds % 3600 // 60}m {seconds % 60}s")
                     if len(message) > 3:
                         self._plan_photo = ImageTk.PhotoImage(
                             Image.fromarray(message[3]))
@@ -358,20 +330,15 @@ class App(tk.Tk):
                                 f"{len(strokes):,} strokes  •  "
                                 f"{total:,} points  •  "
                                 f"{dimensions[0]}×{dimensions[1]} px")
-                            self.status_l.config(
-                                text="Ready — click Start Drawing.")
                         else:
                             self.strokes = None
-                            self.status_l.config(text=f"Error: {message[2]}")
                     if not (self.robot and self.robot.is_alive()):
                         self.b_start.config(state="normal")
                     if self._plan_pending:
                         self._launch_plan()
                 elif kind == "done":
-                    self.status_l.config(text=message[1])
                     self._finish()
                 elif kind == "error":
-                    self.status_l.config(text=f"Error: {message[1]}")
                     self._finish()
                     self._show_message("Error", message[1])
         except queue.Empty:

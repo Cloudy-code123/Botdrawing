@@ -287,8 +287,10 @@ class Robot(threading.Thread):
                 if select_paint_color(controls, color_name):
                     last_color = color_name
 
-            brush_size = adaptive_line_width(
+            planned_brush_size = adaptive_line_width(
                 stage, points, image_width, image_height)
+            brush_size = max(
+                1, int(round(1 + (planned_brush_size - 1) * scale)))
             if brush_size != last_brush_size:
                 set_paint_brush_size(
                     self.paint_hwnd, brush_size, last_brush_size)
