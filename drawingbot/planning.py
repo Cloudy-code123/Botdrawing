@@ -25,7 +25,7 @@ _PALETTE_LAB = cv2.cvtColor(
 
 
 def adaptive_line_width(stage, points, image_width, image_height):
-    """Estimate a Paint brush size from the stroke length and drawing stage."""
+    """Choose a Paint brush-size step from stroke scale and geometric detail."""
     if points is None or len(points) < 2:
         return AUTO_LINE_WIDTHS.get(stage, 1)
 
@@ -43,17 +43,28 @@ def adaptive_line_width(stage, points, image_width, image_height):
     bounds = np.ptp(points, axis=0)
     bounding_span = max(float(np.linalg.norm(bounds)), 1.0)
     complexity = path_length / bounding_span
-
-    if (normalized_length < 0.018
-            or normalized_segment < 0.002
-            or complexity < 1.08):
-        adjustment = -1
-    elif (normalized_length > 0.12
-            or normalized_segment > 0.018
-            or complexity > 2.5):
-        adjustment = 1
+    valid_segments = segments[segment_lengths > 1e-6]
+    if len(valid_segments) > 1:
+        directions = valid_segments / np.linalg.norm(
+            valid_segments, axis=1, keepdims=True)
+        turns = np.arccos(np.clip(
+            np.sum(directions[:-1] * directions[1:], axis=1), -1.0, 1.0))
+        mean_turn = float(np.mean(turns))
     else:
-        adjustment = 0
+        mean_turn = 0.0
+
+    needs_detail = (
+        normalized_length < 0.035
+        or normalized_segment < 0.003
+        or complexity > 1.8
+        or mean_turn > math.radians(22)
+    )
+    broad_stroke = (
+        normalized_length > 0.12
+        and complexity < 1.4
+        and mean_turn < math.radians(8)
+    )
+    adjustment = -1 if needs_detail else 1 if broad_stroke else 0
 
     minimum, maximum = LINE_WIDTH_RANGES.get(stage, (1, 3))
     return min(maximum, max(minimum, AUTO_LINE_WIDTHS.get(stage, 1) + adjustment))
@@ -336,12 +347,15 @@ def _plan_color_layers(bgr_image, spacing_factor):
     (points, color_name).
     """
     height, width = bgr_image.shape[:2]
-    # Smooth texture noise while preserving sharp color boundaries
     smooth_bgr = cv2.bilateralFilter(bgr_image, 9, 55, 55)
+    hsv = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2HSV)
+    hsv[:, :, 1] = np.clip(
+        hsv[:, :, 1].astype(np.float32) * 1.2, 0, 255).astype(np.uint8)
+    smooth_bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
     lab = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2LAB)
 
-    k = 14
     data = lab.reshape((-1, 3)).astype(np.float32)
+    k = min(18, len(data))
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 25, 1.0)
     _, labels, centers = cv2.kmeans(
         data, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
@@ -354,8 +368,8 @@ def _plan_color_layers(bgr_image, spacing_factor):
     # Group strokes by color name while keeping light-to-dark painter's order
     base_by_color = {}
     blend_by_color = {}
-    min_area = max(35, int((width * height) * 0.00025))
-    fill_spacing = max(2.6, 3.2 * spacing_factor)
+    min_area = max(16, int((width * height) * 0.0001))
+    fill_spacing = max(2.0, 3.0 * spacing_factor)
 
     for cluster_idx in cluster_order:
         center_lab = centers[cluster_idx]
@@ -398,10 +412,16 @@ def _plan_color_layers(bgr_image, spacing_factor):
 
         if primary_name != "White":
             angle = 45 if (cluster_idx % 2 == 0) else 135
-            fills = _hatch_mask(
-                bool_mask, angle, fill_spacing,
-                min_seg=4, continuous=True, jitter=0.15,
-            )
+            dark_fill = primary_name == "Black"
+            fill_angles = (angle, angle + 90) if dark_fill else (angle,)
+            fills = []
+            for fill_angle in fill_angles:
+                fills.extend(_hatch_mask(
+                    bool_mask, fill_angle,
+                    fill_spacing * (0.68 if dark_fill else 1.0),
+                    min_seg=4, continuous=True,
+                    jitter=0.08 if dark_fill else 0.15,
+                ))
             bucket = base_by_color.setdefault(primary_name, [])
             bucket.extend(_order_paths(region_outlines + fills, limit=2000))
 
@@ -438,7 +458,7 @@ def _plan_color_layers(bgr_image, spacing_factor):
     return underpainting, shading
 
 
-def _saliency_detail_mask(gray):
+def _saliency_detail_mask(gray, detect_fallback=True):
     """Detect faces or high-contrast focal regions for crisp fine detailing."""
     height, width = gray.shape
     mask = np.zeros_like(gray)
@@ -455,6 +475,9 @@ def _saliency_detail_mask(gray):
                 x1, x2 = max(0, fx - pad_x), min(width, fx + fw + pad_x)
                 mask[y1:y2, x1:x2] = 255
             return mask
+
+    if not detect_fallback:
+        return mask
 
     # General fallback: focus on highest-edge-density subject region
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
@@ -481,6 +504,7 @@ def plan_drawing(path, style, quality):
     soft = cv2.GaussianBlur(gray, (0, 0), 1.0)
     enabled_stages = STYLES[style]
     is_color_painting = style == "Color Painting"
+    is_pencil_portrait = style == "Realistic Pencil Portrait"
 
     plan = {}
 
@@ -502,7 +526,13 @@ def plan_drawing(path, style, quality):
     )
     plan[2] = [
         (p, "Black")
-        for p in _contour_paths(comp_edges, 32, 2.0, wobble=0.06, smooth_iters=1)
+        for p in _contour_paths(
+            comp_edges,
+            18 if is_pencil_portrait else 32,
+            1.0 if is_pencil_portrait else 2.0,
+            wobble=0.04 if is_pencil_portrait else 0.06,
+            smooth_iters=1,
+        )
     ]
 
     # Stage 3: Medium outlines (skip edges already drawn in Stage 2)
@@ -512,11 +542,18 @@ def plan_drawing(path, style, quality):
     unique_edges = cv2.bitwise_and(fine_edges, cv2.bitwise_not(dilated_comp))
     plan[3] = [
         (p, "Black")
-        for p in _contour_paths(unique_edges, 14, 1.0, wobble=0.08, smooth_iters=1)
+        for p in _contour_paths(
+            unique_edges,
+            8 if is_pencil_portrait else 14,
+            0.7 if is_pencil_portrait else 1.0,
+            wobble=0.04 if is_pencil_portrait else 0.08,
+            smooth_iters=1,
+        )
     ]
 
     # Stage 4: Facial & focal high-precision details (zero wobble for accuracy)
-    focal_mask = _saliency_detail_mask(gray)
+    focal_mask = _saliency_detail_mask(
+        gray, detect_fallback=not is_color_painting)
     focal_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 25, 80)
     focal_paths = _contour_paths(
         cv2.bitwise_and(focal_edges, focal_mask),
