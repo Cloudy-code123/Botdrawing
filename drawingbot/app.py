@@ -130,7 +130,6 @@ class App(tk.Tk):
         self._plan_pending = key
         if self._plan_busy:
             self._plan_seq += 1
-            self.status_l.config(text="Updating plan…")
         self._launch_plan()
 
     def _pick(self):
@@ -164,7 +163,6 @@ class App(tk.Tk):
         self._plan_seq += 1
         seq = self._plan_seq
         self._plan_busy = True
-        self.status_l.config(text="Analysing photo and matching colors…")
         self.b_start.config(state="disabled")
 
         def worker():
@@ -285,8 +283,6 @@ class App(tk.Tk):
             self.robot.pause()
             self.b_pause.config(state="disabled")
             self.b_resume.config(state="normal")
-            self.status_l.config(
-                text="Paused. Press Resume or SPACE to continue.")
 
     def _resume(self):
         if self.robot and self.robot.is_alive():
@@ -301,12 +297,10 @@ class App(tk.Tk):
             self.robot.resume()
             self.b_pause.config(state="normal")
             self.b_resume.config(state="disabled")
-            self.status_l.config(text="Resumed.")
 
     def _stop(self):
         if self.robot and self.robot.is_alive():
             self.robot.stop()
-            self.status_l.config(text="Stopping…")
             self.b_stop.config(state="disabled")
 
     def _finish(self):
@@ -320,7 +314,6 @@ class App(tk.Tk):
                 message = self.q.get_nowait()
                 kind = message[0]
                 if kind in ("status", "paused", "resumed"):
-                    self.status_l.config(text=message[1])
                     if kind == "paused":
                         self.b_pause.config(state="disabled")
                         self.b_resume.config(state="normal")
@@ -359,16 +352,14 @@ class App(tk.Tk):
                             self.status_l.config(text="")
                         else:
                             self.strokes = None
-                            self.status_l.config(text=f"Error: {message[2]}")
+                            self._show_message("Plan error", message[2])
                     if not (self.robot and self.robot.is_alive()):
                         self.b_start.config(state="normal")
                     if self._plan_pending:
                         self._launch_plan()
                 elif kind == "done":
-                    self.status_l.config(text=message[1])
                     self._finish()
                 elif kind == "error":
-                    self.status_l.config(text=f"Error: {message[1]}")
                     self._finish()
                     self._show_message("Error", message[1])
         except queue.Empty:
