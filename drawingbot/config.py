@@ -53,10 +53,11 @@ SPEEDS = {
 }
 
 QUALITY = {
-    "Draft": (440, 1.5),
-    "Standard": (640, 1.1),
-    "High": (1280, 0.9),
-    "Ultra": (1920, 0.75),
+    # (maximum image dimension, stroke spacing, maximum color regions)
+    "Draft": (440, 1.5, 18),
+    "Standard": (640, 1.1, 18),
+    "High": (1280, 0.9, 18),
+    "Ultra": (2560, 0.6, 24),
 }
 
 # Standard Windows 11 MS Paint 20-swatch toolbar palette (name, BGR tuple)

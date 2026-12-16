@@ -340,7 +340,7 @@ def _match_paint_color(lab_color):
     return primary_name, None, 0.0
 
 
-def _plan_color_layers(bgr_image, spacing_factor):
+def _plan_color_layers(bgr_image, spacing_factor, max_colors):
     """Segment the image into clean perceptual LAB regions and generate color strokes.
 
     Returns (underpainting_strokes, blend_strokes) where each element is
@@ -355,7 +355,7 @@ def _plan_color_layers(bgr_image, spacing_factor):
     lab = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2LAB)
 
     data = lab.reshape((-1, 3)).astype(np.float32)
-    k = min(18, len(data))
+    k = min(max_colors, len(data))
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 25, 1.0)
     _, labels, centers = cv2.kmeans(
         data, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
@@ -493,7 +493,7 @@ def plan_drawing(path, style, quality):
 
     Each stroke is a 3-tuple: (stage_index, Nx2_points, color_name).
     """
-    max_dimension, spacing_factor = QUALITY[quality]
+    max_dimension, spacing_factor, max_colors = QUALITY[quality]
     bgr = _load_rgb_image(path, max_dimension)
     height, width = bgr.shape[:2]
 
@@ -510,7 +510,8 @@ def plan_drawing(path, style, quality):
 
     # Stage 0 & 1: Color layers
     if is_color_painting:
-        underpaint, color_shade = _plan_color_layers(bgr, spacing_factor)
+        underpaint, color_shade = _plan_color_layers(
+            bgr, spacing_factor, max_colors)
         plan[0] = underpaint
         plan[1] = color_shade
     else:
