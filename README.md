@@ -7,7 +7,7 @@ Automatically opens Microsoft Paint, detects the drawing canvas and toolbar cont
 - **Color Painting (Default)** – Segments the image in perceptual CIELAB color space, matches Paint's 20-color palette with two-tone optical cross-hatch blending (for skin tones, soft gradients, and natural hues), paints underpainting fills from light to dark, and draws crisp ink outlines & focal details on top.
 - **Realistic Pencil Portrait** – Multi-stage monochrome graphite sketch with smooth bilateral tonal shading, tangent-flow hair/texture strokes, and zero-wobble focal details.
 - **Light Sketch** – Clean contours with subtle tonal shading.
-- **Contour Drawing** – Crisp structural and focal line art.
+- **Contour Drawing** – Crisp structural and focal line art
 
 ## Key Features
 
