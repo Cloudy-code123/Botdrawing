@@ -7,7 +7,7 @@ Automatically opens Microsoft Paint, detects the drawing canvas and toolbar cont
 - **Color Painting (Default)** – Creates a vivid, high-contrast illustration with cross-hatched color fills, dark-area texture, and crisp ink contours.
 - **Realistic Pencil Portrait** – Creates a detailed monochrome portrait with fine contours, directional hair strokes, and dense multi-angle cross-hatching.
 - **Light Sketch** – Clean contours with subtle tonal shading.
-- **Contour Drawing** – Crisp structural and focal line art.
+- **Contour Drawing** – Crisp structural and focal line art
 
 ## Key Features
 
@@ -37,4 +37,4 @@ python bot.py
 - **Pause / Resume**: App buttons or **Space** bar.
 - **Stop**: **Esc** key or app **STOP** button.
 - **Emergency Stop**: Move the mouse to any screen corner (PyAutoGUI fail-safe).
-- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window.
+- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window
