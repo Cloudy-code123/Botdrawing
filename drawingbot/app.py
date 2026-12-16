@@ -91,15 +91,8 @@ class App(tk.Tk):
 
         self.bar = ttk.Progressbar(self, maximum=1.0)
         self.bar.pack(fill="x", **padding)
-        self.stage_l = ttk.Label(self, text="Stage: —")
-        self.stage_l.pack(anchor="w", padx=12)
-        self.eta_l = ttk.Label(self, text="Remaining: —")
-        self.eta_l.pack(anchor="w", padx=12)
-        self.status_l = ttk.Label(
-            self,
-            text="Upload a photo, then click Start Drawing.\n"
-            "The robot will open Paint and draw automatically.",
-            wraplength=560)
+        # Stage / Remaining / Ready status lines removed
+        self.status_l = ttk.Label(self, text="", wraplength=560)
         self.status_l.pack(anchor="w", padx=12, pady=(0, 10))
 
         self.after(80, self._poll)
@@ -262,10 +255,7 @@ class App(tk.Tk):
         )
         self._tkimg = ImageTk.PhotoImage(blank)
         self.preview.config(image=self._tkimg, text="")
-        self.stage_l.config(text="Stage: Preparing…")
-        self.eta_l.config(text="Remaining: calculating…")
-        self.status_l.config(
-            text="Drawing strokes live in Paint and updating the preview.")
+        self.status_l.config(text="")
         self.robot = Robot(config, self.q)
         self.robot.start()
         self.b_start.config(state="disabled")
@@ -321,13 +311,9 @@ class App(tk.Tk):
                         self.b_pause.config(state="normal")
                         self.b_resume.config(state="disabled")
                 elif kind == "stage":
-                    self.stage_l.config(text=f"Stage: {message[1]}")
+                    pass
                 elif kind == "progress":
                     self.bar["value"] = message[1]
-                    seconds = int(message[2])
-                    self.eta_l.config(
-                        text=f"Remaining: {seconds // 3600}h "
-                        f"{seconds % 3600 // 60}m {seconds % 60}s")
                     if len(message) > 3:
                         self._tkimg = ImageTk.PhotoImage(
                             Image.fromarray(message[3]))
@@ -345,8 +331,7 @@ class App(tk.Tk):
                                 text=f"{len(strokes)} strokes  •  "
                                 f"{total:,} points  "
                                 f"•  {dimensions[0]}×{dimensions[1]} px")
-                            self.status_l.config(
-                                text="Ready — click Start Drawing.")
+                            self.status_l.config(text="")
                         else:
                             self.strokes = None
                             self.status_l.config(text=f"Error: {message[2]}")
