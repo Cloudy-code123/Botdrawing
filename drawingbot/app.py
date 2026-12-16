@@ -33,6 +33,8 @@ class App(tk.Tk):
         self._plan_seq = 0
         self._plan_busy = False
         self._plan_pending = None
+        self._replan_after_id = None
+        self._last_planned_key = None
         self._orig_photo = None
         self._plan_photo = None
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -77,9 +79,10 @@ class App(tk.Tk):
                 options, textvariable=variable, values=values,
                 state="readonly")
             combo.grid(row=row, column=1, sticky="ew")
-            combo.bind(
-                "<<ComboboxSelected>>",
-                lambda event: self._replan())
+            if label in ("Style", "Quality"):
+                combo.bind(
+                    "<<ComboboxSelected>>",
+                    lambda event: self._schedule_replan())
         options.columnconfigure(1, weight=1)
 
         buttons = ttk.Frame(self)
@@ -101,6 +104,81 @@ class App(tk.Tk):
         self.bar.pack(fill="x", **padding)
         self.after(80, self._poll)
 
+    def _schedule_replan(self, immediate=False):
+        if not self.image_path:
+            return
+        if self._replan_after_id is not None:
+            try:
+                self.after_cancel(self._replan_after_id)
+            except Exception:
+                pass
+            self._replan_after_id = None
+        delay_ms = 0 if immediate else 280
+        self._replan_after_id = self.after(delay_ms, self._replan)
+
+    def _replan(self):
+        self._replan_after_id = None
+        if not self.image_path:
+            return
+        key = (self.image_path, self.style_v.get(), self.quality_v.get())
+        if key == self._last_planned_key and self.strokes is not None and not self._plan_busy:
+            return
+        self._plan_pending = key
+        if self._plan_busy:
+            self._plan_seq += 1
+        self._launch_plan()
+
+    def _pick(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.webp")])
+        if not path:
+            return
+        try:
+            with Image.open(path) as source:
+                image = ImageOps.exif_transpose(source)
+                preview = image.copy()
+                preview.thumbnail((520, 340), Image.Resampling.BILINEAR)
+        except Exception as exc:
+            self._show_message("Error", f"Cannot open image:\n{exc}")
+            return
+        self.image_path = path
+        self._last_planned_key = None
+        self._orig_photo = ImageTk.PhotoImage(preview)
+        self.original_view.config(image=self._orig_photo, text="")
+        self._plan_photo = self._orig_photo
+        self.preview.config(image=self._plan_photo, text="")
+        self.info_l.config(text="Planning strokes…")
+        self.notebook.select(self.tab_preview)
+        self._schedule_replan(immediate=True)
+
+    def _launch_plan(self):
+        if self._plan_busy or not self._plan_pending:
+            return
+        path, style, quality = self._plan_pending
+        self._plan_pending = None
+        self._plan_seq += 1
+        seq = self._plan_seq
+        self._plan_busy = True
+        self.b_start.config(state="disabled")
+
+        def worker():
+            try:
+                strokes, dimensions = plan_drawing(path, style, quality)
+                if seq != self._plan_seq:
+                    self.q.put(("plan_superseded", seq))
+                    return
+                preview = render_preview(
+                    strokes, *dimensions, max_size=(520, 340))
+                total_points = sum(len(s[1]) for s in strokes)
+                used_colors = {s[2] for s in strokes if len(s) >= 3}
+                self.q.put((
+                    "planned", seq, strokes, dimensions, preview,
+                    total_points, len(used_colors), path, style, quality))
+            except Exception as exc:
+                self.q.put(("plan_error", seq, str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _ask_yes_no(self, title, prompt):
         result = {"value": False}
         dialog = tk.Toplevel(self)
@@ -108,14 +186,8 @@ class App(tk.Tk):
         dialog.transient(self)
         dialog.resizable(False, False)
         dialog.configure(padx=18, pady=14)
-
-        ttk.Label(
-            dialog,
-            text=prompt,
-            wraplength=430,
-            justify="left",
-        ).pack(fill="x", pady=(0, 16))
-
+        ttk.Label(dialog, text=prompt, wraplength=430, justify="left").pack(
+            fill="x", pady=(0, 16))
         buttons = ttk.Frame(dialog)
         buttons.pack(fill="x", pady=(4, 0))
 
@@ -127,15 +199,11 @@ class App(tk.Tk):
             result["value"] = False
             dialog.destroy()
 
-        ttk.Button(buttons, text="Yes", width=10, command=accept).pack(
-            side="left")
-        ttk.Button(buttons, text="No", width=10, command=decline).pack(
-            side="right")
-
+        ttk.Button(buttons, text="Yes", width=10, command=accept).pack(side="left")
+        ttk.Button(buttons, text="No", width=10, command=decline).pack(side="right")
         dialog.bind("<Return>", lambda event: accept())
         dialog.bind("<Escape>", lambda event: decline())
         dialog.protocol("WM_DELETE_WINDOW", decline)
-
         dialog.update_idletasks()
         x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
         y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
@@ -151,13 +219,8 @@ class App(tk.Tk):
         dialog.transient(self)
         dialog.resizable(False, False)
         dialog.configure(padx=18, pady=14)
-
-        ttk.Label(
-            dialog,
-            text=prompt,
-            wraplength=430,
-            justify="left",
-        ).pack(fill="x", pady=(0, 16))
+        ttk.Label(dialog, text=prompt, wraplength=430, justify="left").pack(
+            fill="x", pady=(0, 16))
 
         def close():
             dialog.destroy()
@@ -166,7 +229,6 @@ class App(tk.Tk):
         dialog.bind("<Return>", lambda event: close())
         dialog.bind("<Escape>", lambda event: close())
         dialog.protocol("WM_DELETE_WINDOW", close)
-
         dialog.update_idletasks()
         x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
         y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
@@ -175,60 +237,6 @@ class App(tk.Tk):
         dialog.focus_force()
         self.wait_window(dialog)
 
-    def _pick(self):
-        path = filedialog.askopenfilename(
-            filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.webp")])
-        if not path:
-            return
-        try:
-            with Image.open(path) as source:
-                image = ImageOps.exif_transpose(source)
-                image.load()
-        except Exception as exc:
-            self._show_message("Error", f"Cannot open image:\n{exc}")
-            return
-        self.image_path = path
-        image.thumbnail((520, 340))
-        self._orig_photo = ImageTk.PhotoImage(image)
-        self.original_view.config(image=self._orig_photo, text="")
-        self._plan_photo = self._orig_photo
-        self.preview.config(image=self._plan_photo, text="")
-        self.notebook.select(self.tab_preview)
-        self._replan()
-
-    def _replan(self):
-        if not self.image_path:
-            return
-        self._plan_pending = (
-            self.image_path, self.style_v.get(), self.quality_v.get())
-        self._launch_plan()
-
-    def _launch_plan(self):
-        if self._plan_busy or not self._plan_pending:
-            return
-        path, style, quality = self._plan_pending
-        self._plan_pending = None
-        self._plan_seq += 1
-        seq = self._plan_seq
-        self._plan_busy = True
-        self.b_start.config(state="disabled")
-        self.update_idletasks()
-
-        def worker():
-            try:
-                strokes, dimensions = plan_drawing(path, style, quality)
-                preview = render_preview(
-                    strokes, *dimensions, max_size=(520, 340))
-                total_points = sum(len(s[1]) for s in strokes)
-                used_colors = {s[2] for s in strokes if len(s) >= 3}
-                self.q.put((
-                    "planned", seq, strokes, dimensions, preview,
-                    total_points, len(used_colors)))
-            except Exception as exc:
-                self.q.put(("plan_error", seq, str(exc)))
-
-        threading.Thread(target=worker, daemon=True).start()
-
     def _start(self):
         if not self.image_path:
             self._show_message("No image", "Upload a photo first.")
@@ -236,7 +244,6 @@ class App(tk.Tk):
         if not self.strokes:
             self._replan()
             return
-
         prompt = (
             "The robot will open Paint, maximize it, switch colors "
             "automatically, and draw live.\n\n"
@@ -244,7 +251,6 @@ class App(tk.Tk):
         )
         if not self._ask_yes_no("Start", prompt):
             return
-
         config = dict(
             strokes=self.strokes,
             dim=self.stroke_dim,
@@ -315,14 +321,21 @@ class App(tk.Tk):
                         self._plan_photo = ImageTk.PhotoImage(
                             Image.fromarray(message[3]))
                         self.preview.config(image=self._plan_photo, text="")
+                elif kind == "plan_superseded":
+                    self._plan_busy = False
+                    if self._plan_pending:
+                        self._launch_plan()
+                    elif not (self.robot and self.robot.is_alive()):
+                        self.b_start.config(state="normal")
                 elif kind in ("planned", "plan_error"):
                     self._plan_busy = False
                     if message[1] == self._plan_seq:
                         if kind == "planned":
                             (_, _, strokes, dimensions, preview,
-                             total, color_count) = message
+                             total, color_count, path, style, quality) = message
                             self.strokes = strokes
                             self.stroke_dim = dimensions
+                            self._last_planned_key = (path, style, quality)
                             self._plan_photo = ImageTk.PhotoImage(preview)
                             self.preview.config(image=self._plan_photo, text="")
                             self.info_l.config(
@@ -332,6 +345,7 @@ class App(tk.Tk):
                                 f"{dimensions[0]}×{dimensions[1]} px")
                         else:
                             self.strokes = None
+                            self._show_message("Plan error", message[2])
                     if not (self.robot and self.robot.is_alive()):
                         self.b_start.config(state="normal")
                     if self._plan_pending:
