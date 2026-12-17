@@ -1,4 +1,4 @@
-# Auto Paint Robot
+# Auto Paint Robot.
 
 Automatically opens Microsoft Paint, detects the drawing canvas and toolbar controls, switches brush/pencil tools and colors, and draws your image stroke-by-stroke while you watch.
 
