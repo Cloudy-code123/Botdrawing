@@ -2,6 +2,7 @@
 
 import math
 import random
+import zlib
 
 import cv2
 import numpy as np
@@ -54,10 +55,10 @@ def adaptive_line_width(stage, points, image_width, image_height):
         mean_turn = 0.0
 
     needs_detail = (
-        normalized_length < 0.035
-        or normalized_segment < 0.003
-        or complexity > 1.8
-        or mean_turn > math.radians(22)
+        normalized_length < 0.055
+        or normalized_segment < 0.005
+        or complexity > 1.45
+        or mean_turn > math.radians(14)
     )
     broad_stroke = (
         normalized_length > 0.12
@@ -167,23 +168,60 @@ def _add_hand_wobble(points, amplitude=0.12):
     return result
 
 
-def _contour_paths(edges, min_len, eps, wobble=0.10, smooth_iters=1):
+def _resample_polyline(points, step):
+    """Evenly sample a polyline so short corners are not simplified away."""
+    points = np.asarray(points, dtype=np.float64)
+    if len(points) < 2:
+        return points
+    deltas = np.diff(points, axis=0)
+    lengths = np.linalg.norm(deltas, axis=1)
+    total = float(lengths.sum())
+    if total <= step:
+        return points
+    distances = np.concatenate(([0.0], np.cumsum(lengths)))
+    targets = np.arange(0.0, total, step)
+    if targets.size == 0 or total - targets[-1] > 1e-3:
+        targets = np.concatenate((targets, [total]))
+    sampled = []
+    segment = 0
+    for target in targets:
+        while segment < len(lengths) - 1 and distances[segment + 1] < target:
+            segment += 1
+        span = lengths[segment]
+        alpha = 0.0 if span < 1e-9 else (target - distances[segment]) / span
+        alpha = min(max(alpha, 0.0), 1.0)
+        sampled.append(points[segment] * (1.0 - alpha) + points[segment + 1] * alpha)
+    return np.asarray(sampled, dtype=np.float64)
+
+
+def _contour_paths(edges, min_len, eps, wobble=0.10, smooth_iters=1,
+                   resample_step=None):
     contours, _ = cv2.findContours(
         edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
     result = []
     for contour in contours:
-        if len(contour) >= min_len:
+        if len(contour) < min_len:
+            continue
+        raw = contour.reshape(-1, 2)
+        if resample_step:
+            approx = _resample_polyline(raw, resample_step)
+            close_gap = resample_step * 2.2
+        else:
             approx = cv2.approxPolyDP(
-                contour, max(0.45, eps), False).reshape(-1, 2)
-            if len(approx) >= 2:
-                smoothed = _smooth_path(
-                    approx, iterations=smooth_iters, strength=0.15)
-                if len(smoothed) >= 5 and wobble > 0:
-                    smoothed = _add_hand_wobble(smoothed, amplitude=wobble)
-                length = np.sum(np.linalg.norm(
-                    np.diff(smoothed, axis=0), axis=1))
-                if length >= 3.5:
-                    result.append(smoothed)
+                contour, max(0.35, eps), False).reshape(-1, 2)
+            approx = _resample_polyline(approx, max(1.15, eps))
+            close_gap = max(2.4, eps * 2.0)
+        if len(approx) >= 3 and np.linalg.norm(approx[0] - approx[-1]) <= close_gap:
+            approx = np.vstack([approx, approx[0]])
+        if len(approx) < 2:
+            continue
+        smoothed = _smooth_path(
+            approx, iterations=smooth_iters, strength=0.1)
+        if len(smoothed) >= 5 and wobble > 0:
+            smoothed = _add_hand_wobble(smoothed, amplitude=wobble)
+        length = np.sum(np.linalg.norm(np.diff(smoothed, axis=0), axis=1))
+        if length >= 2.5:
+            result.append(smoothed)
     return _order_paths(result)
 
 
@@ -250,37 +288,52 @@ def _hatch(gray, angle, spacing, threshold):
         mask, angle, spacing, min_seg=4, continuous=False, jitter=0.35)
 
 
-def _hair_strokes(gray, threshold, step):
-    """Trace smooth directional flow lines along image edge tangents."""
-    blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 1.6))
-    gx = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 1, 0), (0, 0), 3.0)
-    gy = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 0, 1), (0, 0), 3.0)
-    mag = np.hypot(gx, gy)
+def _hair_strokes(gray, threshold, step, limit_mask=None):
+    """Trace directional texture along the structure-tensor tangent field."""
+    if limit_mask is not None and cv2.countNonZero(limit_mask) == 0:
+        return []
+
+    blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 1.15))
+    gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
+    jxx = cv2.GaussianBlur(gx * gx, (0, 0), 1.8)
+    jxy = cv2.GaussianBlur(gx * gy, (0, 0), 1.8)
+    jyy = cv2.GaussianBlur(gy * gy, (0, 0), 1.8)
+    coherence = np.hypot(jxx - jyy, 2.0 * jxy) / (jxx + jyy + 1e-6)
+    tangent = 0.5 * np.arctan2(2.0 * jxy, jxx - jyy) + math.pi / 2.0
+    magnitude = np.hypot(gx, gy)
     height, width = gray.shape
+    step = max(4, int(step))
     result = []
 
     for y in range(0, height, step):
+        row_mask = None if limit_mask is None else limit_mask[y]
         for x in range(0, width, step):
-            if gray[y, x] >= threshold or mag[y, x] < 8.0:
+            if row_mask is not None and row_mask[x] == 0:
                 continue
-            px = x + random.uniform(-0.7, 0.7) * step / 2
-            py = y + random.uniform(-0.7, 0.7) * step / 2
+            if (gray[y, x] >= threshold or coherence[y, x] < 0.24
+                    or magnitude[y, x] < 5.0):
+                continue
+            px = x + random.uniform(-0.35, 0.35) * step / 3.0
+            py = y + random.uniform(-0.35, 0.35) * step / 3.0
             points = [(px, py)]
-            for _ in range(random.randint(4, 7)):
+            for _ in range(random.randint(7, 14)):
                 xi = int(min(max(px, 0), width - 1))
                 yi = int(min(max(py, 0), height - 1))
-                if gray[yi, xi] > threshold + 25 or mag[yi, xi] < 4.0:
+                if (gray[yi, xi] > threshold + 18 or coherence[yi, xi] < 0.16
+                        or magnitude[yi, xi] < 3.0):
                     break
-                angle = math.atan2(gy[yi, xi], gx[yi, xi]) + math.pi / 2
-                angle += random.uniform(-0.12, 0.12)
-                step_len = random.uniform(2.5, 3.5)
+                if limit_mask is not None and limit_mask[yi, xi] == 0:
+                    break
+                angle = float(tangent[yi, xi]) + random.uniform(-0.06, 0.06)
+                step_len = random.uniform(1.45, 2.25)
                 px = min(max(px + step_len * math.cos(angle), 0), width - 1)
                 py = min(max(py + step_len * math.sin(angle), 0), height - 1)
                 points.append((px, py))
             if len(points) >= 2:
                 result.append(np.array(points, dtype=np.float64))
     random.shuffle(result)
-    return result
+    return _order_paths(result, limit=2800)
 
 
 def _load_rgb_image(path, max_dimension):
@@ -303,34 +356,34 @@ def _load_rgb_image(path, max_dimension):
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
-def _match_paint_color(lab_color):
-    """Find best primary MS Paint swatch and optional optical-blend secondary swatch.
+def _match_paint_color(lab_color, primary_name=None):
+    """Find a Paint swatch and an optional second swatch that optically mixes closer.
 
     Returns (primary_name, secondary_name_or_None, blend_ratio).
     """
-    diffs = np.linalg.norm(_PALETTE_LAB - lab_color, axis=1)
-    primary_idx = int(np.argmin(diffs))
-    primary_dist = float(diffs[primary_idx])
-    primary_name = _PALETTE_NAMES[primary_idx]
+    if primary_name is None:
+        diffs = np.linalg.norm(_PALETTE_LAB - lab_color, axis=1)
+        primary_idx = int(np.argmin(diffs))
+        primary_dist = float(diffs[primary_idx])
+        primary_name = _PALETTE_NAMES[primary_idx]
+    else:
+        primary_idx = _PALETTE_NAMES.index(primary_name)
+        primary_dist = float(np.linalg.norm(_PALETTE_LAB[primary_idx] - lab_color))
 
-    # If the closest Paint swatch is already very accurate, no blending needed
-    if primary_dist <= 13.0:
+    if primary_dist <= 11.0:
         return primary_name, None, 0.0
 
-    # Find a secondary swatch that optically blends toward the true LAB color
-    p1 = _PALETTE_LAB[primary_idx]
+    primary = _PALETTE_LAB[primary_idx]
     best_err = primary_dist
     best_idx = None
     best_alpha = 0.0
-    for idx in range(len(_PALETTE_LAB)):
+    for idx, swatch in enumerate(_PALETTE_LAB):
         if idx == primary_idx:
             continue
-        # Avoid mixing pure white over dark colors unless needed for soft tint
-        p2 = _PALETTE_LAB[idx]
-        for alpha in (0.22, 0.34, 0.45):
-            blended = (1.0 - alpha) * p1 + alpha * p2
+        for alpha in (0.18, 0.28, 0.38, 0.5):
+            blended = (1.0 - alpha) * primary + alpha * swatch
             err = float(np.linalg.norm(blended - lab_color))
-            if err < best_err - 2.0:
+            if err < best_err - 1.5:
                 best_err = err
                 best_idx = idx
                 best_alpha = alpha
@@ -340,152 +393,295 @@ def _match_paint_color(lab_color):
     return primary_name, None, 0.0
 
 
-def _plan_color_layers(bgr_image, spacing_factor, max_colors):
-    """Segment the image into clean perceptual LAB regions and generate color strokes.
+def _nearest_palette_labels(lab):
+    """Assign every pixel to the closest MS Paint swatch in OpenCV LAB."""
+    flat = np.ascontiguousarray(lab.reshape(-1, 3), dtype=np.float32)
+    labels = np.empty(flat.shape[0], np.int16)
+    palette = _PALETTE_LAB
+    for start in range(0, flat.shape[0], 50000):
+        block = flat[start:start + 50000]
+        distance = np.sum((block[:, None, :] - palette[None, :, :]) ** 2, axis=2)
+        labels[start:start + 50000] = np.argmin(distance, axis=1).astype(np.int16)
+    return labels.reshape(lab.shape[:2])
 
-    Returns (underpainting_strokes, blend_strokes) where each element is
-    (points, color_name).
+
+def _limit_labels(labels, max_colors):
+    """Keep the most common drawable swatches. White does not spend a slot."""
+    swatch_count = len(_PALETTE_NAMES)
+    counts = np.bincount(labels.ravel(), minlength=swatch_count)
+    white_idx = _PALETTE_NAMES.index("White")
+    ranked = [
+        int(idx) for idx in np.argsort(counts)[::-1]
+        if counts[idx] > 0 and idx != white_idx
+    ]
+    keep = ranked[:max_colors]
+    keep_set = set(keep)
+    keep_set.add(white_idx)
+    if all(counts[idx] == 0 or idx in keep_set for idx in range(swatch_count)):
+        return labels
+
+    kept_lab = _PALETTE_LAB[keep] if keep else _PALETTE_LAB[[white_idx]]
+    kept_ids = keep if keep else [white_idx]
+    remap = np.arange(swatch_count, dtype=np.int16)
+    for idx in range(swatch_count):
+        if counts[idx] == 0 or idx in keep_set:
+            continue
+        distance = np.sum((_PALETTE_LAB[idx] - kept_lab) ** 2, axis=1)
+        remap[idx] = np.int16(kept_ids[int(np.argmin(distance))])
+    return remap[labels]
+
+
+def _cleanup_labels(labels, edge_mask):
+    """Majority-filter speckle without pulling colors across strong edges."""
+    height, width = labels.shape
+    padded = np.pad(labels, 1, mode="edge")
+    counts = np.zeros((len(_PALETTE_NAMES), height, width), np.uint8)
+    rows = np.arange(height)[:, None]
+    cols = np.arange(width)[None, :]
+    for dy in range(3):
+        for dx in range(3):
+            shifted = padded[dy:dy + height, dx:dx + width]
+            np.add.at(counts, (shifted, rows, cols), 1)
+    cleaned = np.argmax(counts, axis=0).astype(np.int16)
+    if edge_mask is not None:
+        strong = edge_mask > 0
+        cleaned = cleaned.copy()
+        cleaned[strong] = labels[strong]
+    return cleaned
+
+
+def _darker_swatch(name):
+    """Pick a nearby darker palette color for shading inside a region."""
+    source = _PALETTE_LAB[_PALETTE_NAMES.index(name)]
+    best_idx = None
+    best_score = 1e9
+    for idx, swatch in enumerate(_PALETTE_LAB):
+        if float(swatch[0]) > float(source[0]) - 12.0:
+            continue
+        hue_gap = math.hypot(
+            float(swatch[1] - source[1]), float(swatch[2] - source[2]))
+        darkening = float(source[0] - swatch[0])
+        score = hue_gap + max(0.0, darkening - 42.0) * 0.35
+        if score < best_score:
+            best_score = score
+            best_idx = idx
+    if best_idx is None or best_score > 78.0:
+        return None
+    return _PALETTE_NAMES[best_idx]
+
+
+def _component_mask(mask, min_area, detail_keep):
+    """Remove speckle, but retain small components that sit on real edges."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    kept = np.zeros_like(mask)
+    tiny = max(4, min_area // 6)
+    for idx in range(1, count):
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        component = labels == idx
+        if area >= min_area:
+            kept[component] = 255
+        elif area >= tiny and detail_keep is not None:
+            if np.count_nonzero(detail_keep[component]) >= max(2, area // 3):
+                kept[component] = 255
+    return kept
+
+
+def _mask_outlines(mask, min_area):
+    contours, _ = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    outlines = []
+    for contour in contours:
+        if cv2.contourArea(contour) < min_area and len(contour) < 18:
+            continue
+        resampled = _resample_polyline(contour.reshape(-1, 2), 1.55)
+        if len(resampled) >= 3:
+            outlines.append(np.vstack([resampled, resampled[0:1]]))
+    return outlines
+
+
+def _plan_color_layers(bgr_image, spacing_factor, max_colors):
+    """Quantize to Paint's real swatches and hatch each region from light to dark.
+
+    Returns (underpainting, blend_strokes, boundary_edges). Each stroke list
+    contains (points, color_name). Boundary edges are a uint8 mask of color
+    changes, which preserves small shapes that a global cluster would average away.
     """
     height, width = bgr_image.shape[:2]
-    smooth_bgr = cv2.bilateralFilter(bgr_image, 9, 55, 55)
-    hsv = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2HSV)
-    hsv[:, :, 1] = np.clip(
-        hsv[:, :, 1].astype(np.float32) * 1.2, 0, 255).astype(np.uint8)
-    smooth_bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-    lab = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2LAB)
+    smooth_bgr = cv2.bilateralFilter(bgr_image, 5, 36, 36)
+    lab = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    gray = cv2.cvtColor(smooth_bgr, cv2.COLOR_BGR2GRAY)
+    edges = cv2.dilate(
+        cv2.Canny(gray, 24, 80), np.ones((3, 3), np.uint8), iterations=1)
 
-    data = lab.reshape((-1, 3)).astype(np.float32)
-    k = min(max_colors, len(data))
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 25, 1.0)
-    _, labels, centers = cv2.kmeans(
-        data, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
-    label_map = labels.reshape((height, width))
+    labels = _cleanup_labels(_nearest_palette_labels(lab), edges)
+    labels = _cleanup_labels(_limit_labels(labels, max_colors), edges)
 
-    # Sort clusters from lightest (background / sky) to darkest (foreground accents)
-    cluster_order = sorted(
-        range(k), key=lambda idx: float(centers[idx][0]), reverse=True)
+    boundary = np.zeros((height, width), np.uint8)
+    boundary[:-1, :][labels[:-1, :] != labels[1:, :]] = 255
+    boundary[:, :-1][labels[:, :-1] != labels[:, 1:]] = 255
 
-    # Group strokes by color name while keeping light-to-dark painter's order
     base_by_color = {}
     blend_by_color = {}
-    min_area = max(16, int((width * height) * 0.0001))
-    fill_spacing = max(2.0, 3.0 * spacing_factor)
-
-    for cluster_idx in cluster_order:
-        center_lab = centers[cluster_idx]
-        l_val, a_val, b_val = center_lab
-        chroma = math.hypot(float(a_val) - 128.0, float(b_val) - 128.0)
-        # Skip near-white background since the Paint canvas is already white
-        if l_val > 243.0 and chroma < 12.0:
-            continue
-
-        mask = (label_map == cluster_idx).astype(np.uint8) * 255
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
-        if cv2.countNonZero(mask) < min_area:
-            continue
-
-        primary_name, secondary_name, alpha = _match_paint_color(center_lab)
-        if primary_name == "White" and secondary_name is None:
-            continue
-
-        contours, _ = cv2.findContours(
-            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        valid_mask = np.zeros_like(mask)
-        region_outlines = []
-        for cnt in contours:
-            area = cv2.contourArea(cnt)
-            if area < min_area:
-                continue
-            cv2.drawContours(valid_mask, [cnt], -1, 255, thickness=-1)
-            approx = cv2.approxPolyDP(cnt, 1.2, True).reshape(-1, 2)
-            if len(approx) >= 3:
-                closed = np.vstack([approx, approx[0:1]]).astype(np.float64)
-                region_outlines.append(closed)
-
-        if cv2.countNonZero(valid_mask) < min_area:
-            continue
-
-        bool_mask = (valid_mask > 0).astype(np.int8)
-
-        if primary_name != "White":
-            angle = 45 if (cluster_idx % 2 == 0) else 135
-            dark_fill = primary_name == "Black"
-            fill_angles = (angle, angle + 90) if dark_fill else (angle,)
-            fills = []
-            for fill_angle in fill_angles:
-                fills.extend(_hatch_mask(
-                    bool_mask, fill_angle,
-                    fill_spacing * (0.68 if dark_fill else 1.0),
-                    min_seg=4, continuous=True,
-                    jitter=0.08 if dark_fill else 0.15,
-                ))
-            bucket = base_by_color.setdefault(primary_name, [])
-            bucket.extend(_order_paths(region_outlines + fills, limit=2000))
-
-        # Optical blending pass in secondary color
-        if secondary_name and secondary_name != "White" and alpha > 0.1:
-            blend_sp = fill_spacing / max(alpha, 0.2)
-            blend_angle = 135 if (cluster_idx % 2 == 0) else 45
-            blend_fills = _hatch_mask(
-                bool_mask, blend_angle, blend_sp,
-                min_seg=4, continuous=True, jitter=0.25,
-            )
-            if blend_fills:
-                bucket = blend_by_color.setdefault(secondary_name, [])
-                bucket.extend(_order_paths(blend_fills, limit=1500))
-
-    # Flatten grouped by swatch color (ordered by palette brightness)
+    min_area = max(8, int(width * height * 0.00004))
+    fill_floor = 1.55 if spacing_factor < 0.55 else 2.0
+    fill_spacing = max(fill_floor, 2.8 * spacing_factor)
     lightness_rank = {
-        name: float(_PALETTE_LAB[i][0])
-        for i, name in enumerate(_PALETTE_NAMES)
+        name: float(_PALETTE_LAB[i][0]) for i, name in enumerate(_PALETTE_NAMES)
     }
 
-    underpainting = []
-    for color_name in sorted(
-            base_by_color, key=lambda n: lightness_rank.get(n, 0), reverse=True):
-        for pts in base_by_color[color_name]:
-            underpainting.append((pts, color_name))
+    for color_idx, color_name in enumerate(_PALETTE_NAMES):
+        if color_name == "White":
+            continue
+        raw = np.where(labels == color_idx, 255, 0).astype(np.uint8)
+        if cv2.countNonZero(raw) < 4:
+            continue
+        mask = _component_mask(raw, min_area, edges)
+        if cv2.countNonZero(mask) < 4:
+            continue
 
-    shading = []
-    for color_name in sorted(
-            blend_by_color, key=lambda n: lightness_rank.get(n, 0), reverse=True):
-        for pts in blend_by_color[color_name]:
-            shading.append((pts, color_name))
+        region = mask > 0
+        median_lab = np.median(lab[region], axis=0)
+        _, secondary_name, alpha = _match_paint_color(
+            median_lab, primary_name=color_name)
+        outlines = _mask_outlines(mask, min_area)
+        bool_mask = region.astype(np.int8)
+        lightness = float(np.median(lab[:, :, 0][region]))
+        dark_body = lightness < 170.0
+        fills = []
+        for fill_angle in ((40, 128) if dark_body else (52,)):
+            fills.extend(_hatch_mask(
+                bool_mask, fill_angle,
+                fill_spacing * (0.8 if dark_body else 1.0),
+                min_seg=3, continuous=True, jitter=0.04,
+            ))
+        bucket = base_by_color.setdefault(color_name, [])
+        bucket.extend(_order_paths(outlines, limit=900))
+        bucket.extend(_order_paths(fills, limit=1800))
 
-    return underpainting, shading
+        if secondary_name and secondary_name not in (color_name, "White") and alpha > 0.16:
+            blend_fills = _hatch_mask(
+                bool_mask, 116, fill_spacing / max(alpha, 0.22),
+                min_seg=4, continuous=True, jitter=0.08,
+            )
+            if blend_fills:
+                blend_by_color.setdefault(secondary_name, []).extend(
+                    _order_paths(blend_fills, limit=1000))
+
+        darker = _darker_swatch(color_name)
+        if darker and darker != color_name and int(region.sum()) > 36:
+            luma = lab[:, :, 0]
+            values = luma[region]
+            if float(np.percentile(values, 85) - np.percentile(values, 20)) > 14.0:
+                cut = float(np.percentile(values, 30))
+                dark_mask = (region & (luma <= cut)).astype(np.int8)
+                if int(dark_mask.sum()) >= max(10, min_area // 2):
+                    shade = _hatch_mask(
+                        dark_mask, 22, fill_spacing * 1.3,
+                        min_seg=3, continuous=True, jitter=0.0,
+                    )
+                    if shade:
+                        blend_by_color.setdefault(darker, []).extend(
+                            _order_paths(shade, limit=1000))
+
+    def _flatten(grouped):
+        strokes = []
+        for name in sorted(
+                grouped, key=lambda item: lightness_rank.get(item, 0), reverse=True):
+            for points in grouped[name]:
+                strokes.append((points, name))
+        return strokes
+
+    return _flatten(base_by_color), _flatten(blend_by_color), boundary
 
 
-def _saliency_detail_mask(gray, detect_fallback=True):
-    """Detect faces or high-contrast focal regions for crisp fine detailing."""
+_CASCADE_CACHE = {}
+
+
+def _cascade(filename):
+    cascade = _CASCADE_CACHE.get(filename)
+    if cascade is None:
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + filename)
+        _CASCADE_CACHE[filename] = cascade
+    return cascade
+
+
+def _feature_masks(gray):
+    """Return (detail_mask, face_mask).
+
+    Faces, profiles, eyes, and smiles are detected on a smaller copy so fine
+    features stay local. High local contrast is unioned in, so detail outside
+    a face is not discarded.
+    """
     height, width = gray.shape
-    mask = np.zeros_like(gray)
-    cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    if not cascade.empty():
-        faces = cascade.detectMultiScale(
-            gray, 1.08, 4,
-            minSize=(max(24, width // 10), max(24, height // 10)))
-        if len(faces):
-            for fx, fy, fw, fh in faces:
-                pad_x, pad_y = int(fw * 0.14), int(fh * 0.16)
-                y1, y2 = max(0, fy - pad_y), min(height, fy + fh + pad_y)
-                x1, x2 = max(0, fx - pad_x), min(width, fx + fw + pad_x)
-                mask[y1:y2, x1:x2] = 255
-            return mask
+    detect_scale = min(1.0, 760.0 / max(height, width))
+    if detect_scale < 1.0:
+        small = cv2.resize(
+            gray,
+            (max(1, int(round(width * detect_scale))),
+             max(1, int(round(height * detect_scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        small = gray
+    small_height, small_width = small.shape
+    faces = np.zeros_like(small)
+    detectors = (
+        ("haarcascade_frontalface_default.xml", 1.1, 4, 12, 0.16, False),
+        ("haarcascade_profileface.xml", 1.1, 4, 12, 0.14, True),
+        ("haarcascade_eye.xml", 1.07, 3, 18, 0.55, False),
+        ("haarcascade_smile.xml", 1.15, 6, 14, 0.3, False),
+    )
+    for filename, scale, neighbors, min_div, pad, also_flip in detectors:
+        cascade = _cascade(filename)
+        if cascade.empty():
+            continue
+        views = (small, cv2.flip(small, 1)) if also_flip else (small,)
+        min_size = (
+            max(8, small_width // min_div), max(8, small_height // min_div))
+        for view_index, view in enumerate(views):
+            rects = cascade.detectMultiScale(
+                view, scale, neighbors, minSize=min_size)
+            for x, y, rect_w, rect_h in rects:
+                if view_index == 1:
+                    x = small_width - (x + rect_w)
+                pad_x, pad_y = int(rect_w * pad), int(rect_h * pad)
+                y1 = max(0, y - pad_y)
+                y2 = min(small_height, y + rect_h + pad_y)
+                x1 = max(0, x - pad_x)
+                x2 = min(small_width, x + rect_w + pad_x)
+                if "face" in filename:
+                    y1 = max(0, y1 - int(rect_h * 0.5))
+                faces[y1:y2, x1:x2] = 255
 
-    if not detect_fallback:
-        return mask
+    if detect_scale < 1.0:
+        faces = cv2.resize(
+            faces, (width, height), interpolation=cv2.INTER_NEAREST)
 
-    # General fallback: focus on highest-edge-density subject region
-    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-    energy = cv2.GaussianBlur(np.hypot(gx, gy), (0, 0), max(width, height) * 0.04)
-    thresh = float(np.percentile(energy, 55))
-    mask[energy >= thresh] = 255
-    return mask
+    blur = cv2.GaussianBlur(gray, (0, 0), 1.8)
+    contrast = cv2.absdiff(gray, blur)
+    gradient = cv2.GaussianBlur(cv2.magnitude(
+        cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3),
+        cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3),
+    ), (0, 0), 1.0)
+    contrast_detail = (contrast >= np.percentile(contrast, 79)) & (
+        gradient >= np.percentile(gradient, 72))
+    detail = faces.copy()
+    detail[contrast_detail] = 255
+    kernel = np.ones((3, 3), np.uint8)
+    return cv2.dilate(detail, kernel, iterations=1), cv2.dilate(faces, kernel, iterations=1)
+
+
+def _line_mask(gray):
+    """Extract thin strokes with two difference-of-Gaussians scales."""
+    source = gray.astype(np.float32) / 255.0
+    found = np.zeros(gray.shape, dtype=bool)
+    for sigma, tau, epsilon in ((0.65, 0.97, 0.008), (1.25, 0.98, 0.015)):
+        narrow = cv2.GaussianBlur(source, (0, 0), sigma)
+        wide = cv2.GaussianBlur(source, (0, 0), sigma * 1.6)
+        found |= (narrow - tau * wide) < -epsilon
+    lines = np.zeros(gray.shape, np.uint8)
+    lines[found] = 255
+    return lines
 
 
 def plan_drawing(path, style, quality):
@@ -497,11 +693,12 @@ def plan_drawing(path, style, quality):
     bgr = _load_rgb_image(path, max_dimension)
     height, width = bgr.shape[:2]
 
-    # Bilateral filter keeps edges crisp while smoothing skin/background noise
-    clean_bgr = cv2.bilateralFilter(bgr, 7, 45, 45)
+    # A light bilateral filter keeps edges while calming sensor noise.
+    clean_bgr = cv2.bilateralFilter(bgr, 5, 32, 32)
     raw_gray = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2GRAY)
-    gray = cv2.createCLAHE(2.0, (8, 8)).apply(raw_gray)
-    soft = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    sample = np.ascontiguousarray(raw_gray[::8, ::8])
+    random.seed(zlib.adler32(sample.tobytes()) & 0xFFFFFFFF)
+    gray = cv2.createCLAHE(2.2, (8, 8)).apply(raw_gray)
     enabled_stages = STYLES[style]
     is_color_painting = style == "Color Painting"
     is_pencil_portrait = style == "Realistic Pencil Portrait"
@@ -509,8 +706,9 @@ def plan_drawing(path, style, quality):
     plan = {}
 
     # Stage 0 & 1: Color layers
+    color_edges = None
     if is_color_painting:
-        underpaint, color_shade = _plan_color_layers(
+        underpaint, color_shade, color_edges = _plan_color_layers(
             bgr, spacing_factor, max_colors)
         plan[0] = underpaint
         plan[1] = color_shade
@@ -518,84 +716,102 @@ def plan_drawing(path, style, quality):
         plan[0] = []
         plan[1] = []
 
-    # Stage 2: Composition contours (broad structural lines)
-    low, high = _adaptive_canny(gray, sigma=0.30)
-    comp_edges = cv2.morphologyEx(
-        cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 3.2), low, high),
-        cv2.MORPH_CLOSE,
-        np.ones((3, 3), dtype=np.uint8),
-    )
+    low, high = _adaptive_canny(gray, sigma=0.33)
+    broad_edges = cv2.morphologyEx(
+        cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 2.6), low, high),
+        cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    mid_edges = cv2.Canny(
+        cv2.GaussianBlur(gray, (0, 0), 1.35),
+        max(8, int(low * 0.7)), high)
+    fine_edges = cv2.Canny(
+        cv2.GaussianBlur(gray, (0, 0), 0.75),
+        max(6, int(low * 0.4)), max(24, int(high * 0.72)))
+    thin_lines = _line_mask(gray)
+    if color_edges is not None:
+        thin_lines = cv2.bitwise_or(thin_lines, color_edges)
+
+    # Stage 2: broad structure, kept thin so it does not bury later detail.
     plan[2] = [
         (p, "Black")
         for p in _contour_paths(
-            comp_edges,
-            18 if is_pencil_portrait else 32,
-            1.0 if is_pencil_portrait else 2.0,
-            wobble=0.04 if is_pencil_portrait else 0.06,
+            broad_edges,
+            14 if is_pencil_portrait else 22,
+            0.85 if is_pencil_portrait else 1.2,
+            wobble=0.0,
             smooth_iters=1,
+            resample_step=1.7,
         )
     ]
 
-    # Stage 3: Medium outlines (skip edges already drawn in Stage 2)
-    low2, high2 = _adaptive_canny(soft, sigma=0.28)
-    fine_edges = cv2.Canny(soft, max(18, low2), high2)
-    dilated_comp = cv2.dilate(comp_edges, np.ones((5, 5), dtype=np.uint8))
-    unique_edges = cv2.bitwise_and(fine_edges, cv2.bitwise_not(dilated_comp))
+    # Stage 3: edges the broad pass smoothed away.
+    covered = cv2.dilate(broad_edges, np.ones((3, 3), np.uint8))
     plan[3] = [
         (p, "Black")
         for p in _contour_paths(
-            unique_edges,
-            8 if is_pencil_portrait else 14,
-            0.7 if is_pencil_portrait else 1.0,
-            wobble=0.04 if is_pencil_portrait else 0.08,
+            cv2.bitwise_and(mid_edges, cv2.bitwise_not(covered)),
+            6 if is_pencil_portrait else 8,
+            0.55,
+            wobble=0.0,
             smooth_iters=1,
+            resample_step=1.35,
         )
     ]
 
-    # Stage 4: Facial & focal high-precision details (zero wobble for accuracy)
-    focal_mask = _saliency_detail_mask(
-        gray, detect_fallback=not is_color_painting)
-    focal_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 25, 80)
+    # Stage 4: facial features plus any other high-contrast detail.
+    detail_mask, face_mask = _feature_masks(gray)
+    already = cv2.dilate(
+        cv2.bitwise_or(broad_edges, mid_edges), np.ones((3, 3), np.uint8))
+    fine_detail = cv2.bitwise_and(
+        cv2.bitwise_or(fine_edges, thin_lines), detail_mask)
+    fine_detail = cv2.bitwise_and(fine_detail, cv2.bitwise_not(already))
     focal_paths = _contour_paths(
-        cv2.bitwise_and(focal_edges, focal_mask),
-        6, 0.55, wobble=0.0, smooth_iters=1,
-    )
-    # Also fill very dark focal features (pupils, eyelashes, deep shadows in focal area)
-    dark_focal = ((raw_gray < 42) & (focal_mask > 0)).astype(np.int8)
+        fine_detail, 4, 0.4, wobble=0.0, smooth_iters=0, resample_step=1.1)
+    dark_focal = ((raw_gray < 58) & (detail_mask > 0)).astype(np.int8)
     dark_focal_fills = _hatch_mask(
-        dark_focal, 45, max(2.2, 2.6 * spacing_factor),
+        dark_focal, 36, max(1.6, 2.05 * spacing_factor),
         min_seg=3, continuous=True, jitter=0.0,
     )
-    plan[4] = [(p, "Black") for p in focal_paths + _order_paths(dark_focal_fills, 800)]
+    plan[4] = [
+        (p, "Black")
+        for p in focal_paths + _order_paths(dark_focal_fills, 1400)
+    ]
 
-    # Stage 5: Hair & texture flow
+    # Stage 5: coherent texture. Color mode limits this to detected faces
+    # so landscapes are not overwritten with ink.
+    texture_step = max(4, int(round(4.5 * spacing_factor)))
+    texture_mask = face_mask if is_color_painting else None
     plan[5] = [
         (p, "Black")
-        for p in _hair_strokes(gray, 108, max(5, int(6.0 * spacing_factor)))
+        for p in _hair_strokes(gray, 124, texture_step, texture_mask)
     ]
 
     # Stage 6 & 7: Graphite tonal shading
-    smooth_luma = cv2.bilateralFilter(raw_gray, 9, 60, 60)
+    smooth_luma = cv2.bilateralFilter(raw_gray, 7, 48, 48)
     plan[6] = [
         (p, "Gray")
         for p in (
-            _hatch(smooth_luma, 45, 7.6 * spacing_factor, 195)
-            + _hatch(smooth_luma, 135, 9.6 * spacing_factor, 155)
+            _hatch(smooth_luma, 40, 6.4 * spacing_factor, 188)
+            + _hatch(smooth_luma, 128, 8.2 * spacing_factor, 145)
         )
     ]
     plan[7] = [
         (p, "Black")
         for p in (
-            _hatch(smooth_luma, 135, 5.8 * spacing_factor, 110)
-            + _hatch(smooth_luma, 20, 5.0 * spacing_factor, 62)
+            _hatch(smooth_luma, 132, 4.8 * spacing_factor, 102)
+            + _hatch(smooth_luma, 18, 4.2 * spacing_factor, 58)
         )
     ]
 
-    # Stage 8: Final crisp high-contrast accents
-    accent_edges = cv2.Canny(gray, 75, 165)
+    # Stage 8: crisp accents, including thin lines the coarse pass missed.
+    accent_edges = cv2.Canny(
+        gray, max(32, int(high * 0.8)), min(210, max(high + 20, 110)))
+    near_accent = cv2.dilate(accent_edges, np.ones((3, 3), np.uint8))
+    accent_edges = cv2.bitwise_or(
+        accent_edges, cv2.bitwise_and(thin_lines, near_accent))
     plan[8] = [
         (p, "Black")
-        for p in _contour_paths(accent_edges, 14, 0.9, wobble=0.06, smooth_iters=1)
+        for p in _contour_paths(
+            accent_edges, 6, 0.5, wobble=0.0, smooth_iters=0, resample_step=1.2)
     ]
 
     # Assemble in exact style stage order

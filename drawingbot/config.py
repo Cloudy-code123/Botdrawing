@@ -16,8 +16,8 @@ STAGES = [
 AUTO_LINE_WIDTHS = {
     0: 2,  # Color Underpainting (broad fills)
     1: 1,  # Color Shading / Blending
-    2: 2,  # Composition
-    3: 2,  # Outlines
+    2: 1,  # Composition
+    3: 1,  # Outlines
     4: 1,  # Facial Details
     5: 1,  # Hair & Texture
     6: 1,  # Light Shading
@@ -28,18 +28,18 @@ AUTO_LINE_WIDTHS = {
 LINE_WIDTH_RANGES = {
     0: (1, 3),
     1: (1, 2),
-    2: (1, 3),
+    2: (1, 2),
     3: (1, 2),
-    4: (1, 2),
-    5: (1, 2),
+    4: (1, 1),
+    5: (1, 1),
     6: (1, 2),
     7: (1, 2),
-    8: (1, 2),
+    8: (1, 1),
 }
 
 # Stage execution order per style (painter's order: fills first, crisp details last)
 STYLES = {
-    "Color Painting": [0, 1, 2, 3, 4, 8],
+    "Color Painting": [0, 1, 2, 3, 4, 5, 8],
     "Realistic Pencil Portrait": [2, 3, 4, 5, 6, 7, 8],
     "Light Sketch": [2, 3, 4, 6, 8],
     "Contour Drawing": [2, 3, 4, 8],
@@ -54,10 +54,10 @@ SPEEDS = {
 
 QUALITY = {
     # (maximum image dimension, stroke spacing, maximum color regions)
-    "Draft": (440, 1.5, 18),
-    "Standard": (640, 1.1, 18),
-    "High": (1280, 0.9, 18),
-    "Ultra": (2560, 0.6, 24),
+    "Draft": (640, 1.2, 12),
+    "Standard": (1024, 0.85, 16),
+    "High": (1600, 0.58, 20),
+    "Ultra": (2560, 0.42, 20),
 }
 
 # Standard Windows 11 MS Paint 20-swatch toolbar palette (name, BGR tuple)

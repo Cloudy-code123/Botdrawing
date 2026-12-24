@@ -13,10 +13,10 @@ Automatically opens Microsoft Paint, detects the drawing canvas and toolbar cont
 
 - **Automatic Paint Integration**: Locates `mspaint.exe` (including Windows 11 Store Paint), maximizes the window for full palette access, and discovers the exact canvas and toolbar coordinates via Windows UI Automation (with screenshot/window fallbacks).
 - **Real Color & Tool Switching**: Automatically selects `Brushes` for broad color fills, `Pencil` for sharp line work, adjusts brush thickness per stroke, and clicks Paint's color swatches in painter's order.
-- **Higher-Fidelity Drawing**: Defaults to High planning quality and finer color strokes. The result is still an approximation because Paint uses a limited palette and stroke-based drawing.
-- **High-Resolution Analysis**: High analyzes images up to 1280 px; Ultra supports up to 2560 px, denser strokes, and up to 24 color regions for finer detail, at the cost of longer planning and drawing time.
-- **Adaptive Brush Sizing**: Stroke length, curvature, and path complexity guide brush size, and the selected size is scaled to fit the physical Paint canvas.
-- **High-Accuracy Planning**: Honors EXIF orientation and PNG transparency, uses bilateral filtering to keep edges crisp without background noise, and keeps focal/facial details sharp.
+- **Higher-Fidelity Drawing**: Defaults to High planning quality. Each pixel is matched to a real Paint swatch, then small regions keep their own color instead of being averaged into a few blobs. Dark parts of a region get a second, darker swatch so form stays visible.
+- **High-Resolution Analysis**: Draft, Standard, High, and Ultra analyze up to 640, 1024, 1600, and 2560 px. Higher settings use tighter hatch spacing and the full 20-swatch palette. Ultra is the slowest and the most detailed.
+- **Adaptive Brush Sizing**: Stroke length, curvature, and path complexity guide brush size. Outlines, facial detail, and final accents stay at one pixel so thin structure is not painted over.
+- **High-Accuracy Planning**: Honors EXIF orientation and PNG transparency. Edges are taken from several blur scales plus a difference-of-Gaussians line pass, so thin contours survive. Faces, profiles, eyes, and other high-contrast areas all receive a detail pass. The same image always plans the same strokes.
 - **Live Progress Preview**: Displays both the **Planned Drawing Preview** and **Original Image** tabs, updating live as strokes are drawn.
 
 ## Requirements

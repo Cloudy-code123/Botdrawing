@@ -297,8 +297,8 @@ class Robot(threading.Thread):
                 last_brush_size = brush_size
 
             mapped = points * scale + np.array([offset_x, offset_y])
-            # Keep focal/facial details (stage 4) free of artificial tremor
-            tremor_scale = 0.0 if stage in (0, 4) else 0.7
+            # Structural and color strokes stay on the planned path.
+            tremor_scale = 0.0 if stage in (0, 1, 2, 3, 4, 8) else 0.22
             dense = _densify_with_human_feel(
                 mapped, step, tremor_scale=tremor_scale)
             dense = [clamp(*point) for point in dense]
