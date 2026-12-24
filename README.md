@@ -1,29 +1,21 @@
 # Auto Paint Robot.
 
-Automatically opens Microsoft Paint, detects the drawing canvas and toolbar controls, switches brush/pencil tools and colors, and draws your image stroke-by-stroke while you watch.
+The app offers a pencil-sketch drawing mode that automatically draws in Microsoft Paint.
 
-## Drawing Styles
+## What’s improved
 
-- **Color Painting (Default)** – Creates a vivid, high-contrast illustration with cross-hatched color fills, dark-area texture, and crisp ink contours.
-- **Realistic Pencil Portrait** – Creates a detailed monochrome portrait with fine contours, directional hair strokes, and dense multi-angle cross-hatching.
-- **Light Sketch** – Clean contours with subtle tonal shading.
-- **Contour Drawing** – Crisp structural and focal line art
-
-## Key Features
-
-- **Automatic Paint Integration**: Locates `mspaint.exe` (including Windows 11 Store Paint), maximizes the window for full palette access, and discovers the exact canvas and toolbar coordinates via Windows UI Automation (with screenshot/window fallbacks).
-- **Real Color & Tool Switching**: Automatically selects `Brushes` for broad color fills, `Pencil` for sharp line work, adjusts brush thickness per stroke, and clicks Paint's color swatches in painter's order.
-- **Higher-Fidelity Drawing**: Defaults to High planning quality and finer color strokes. The result is still an approximation because Paint uses a limited palette and stroke-based drawing.
-- **High-Resolution Analysis**: High analyzes images up to 1280 px; Ultra supports up to 2560 px, denser strokes, and up to 24 color regions for finer detail, at the cost of longer planning and drawing time.
-- **Adaptive Brush Sizing**: Stroke length, curvature, and path complexity guide brush size, and the selected size is scaled to fit the physical Paint canvas.
-- **High-Accuracy Planning**: Honors EXIF orientation and PNG transparency, uses bilateral filtering to keep edges crisp without background noise, and keeps focal/facial details sharp.
-- **Live Progress Preview**: Displays both the **Planned Drawing Preview** and **Original Image** tabs, updating live as strokes are drawn.
+- **Higher accuracy** – adaptive Canny edges, milder simplification, cleaner stroke filtering
+- **Anime / Illustration style** – tuned for clean line art and flat-color images (less noisy hatching)
+- **Human-like movement** – curvature-aware speed, micro-tremor, easing, natural pauses
+- **Better face/detail capture** – Haar face detection + central-region fallback (works better on anime)
+- **More reliable Paint control** – improved canvas detection and window handling
+- New default: **Anime / Illustration** style + **Human** speed
 
 ## Requirements
 
 - Windows 10 / 11 with Microsoft Paint installed
 - Python 3.10 or later
-- Packages listed in `requirements.txt`
+- Packages in `requirements.txt`
 
 ```powershell
 python -m venv .venv
@@ -32,9 +24,30 @@ python -m pip install -r requirements.txt
 python bot.py
 ```
 
-## Controls and Safety
+## Using the app
 
-- **Pause / Resume**: App buttons or **Space** bar.
-- **Stop**: **Esc** key or app **STOP** button.
-- **Emergency Stop**: Move the mouse to any screen corner (PyAutoGUI fail-safe).
-- **Focus Protection**: Drawing automatically pauses if Paint loses focus so strokes are never sent to another window
+1. Upload a JPG, JPEG, PNG, BMP, or WebP image.
+2. Choose:
+   - **Style**: `Anime / Illustration` (recommended for anime/art), `Realistic Pencil Portrait`, etc.
+   - **Speed**: `Human` (recommended)
+   - **Quality**: `Standard` or `High`
+3. Click **Start Drawing** and confirm.
+
+The robot opens a blank canvas in Paint and draws the planned strokes. Results are approximate (algorithmic, not AI).
+
+## Controls and safety
+
+- **Pause / Resume**: buttons or **Space**
+- **Stop**: **Esc** or STOP button
+- **Emergency stop**: move mouse to a screen corner (PyAutoGUI failsafe)
+- If Paint loses focus, drawing pauses automatically
+- Keep Paint visible and unobstructed while drawing
+
+## Code layout
+
+- `bot.py` – entry point
+- `drawingbot/app.py` – GUI
+- `drawingbot/planning.py` – image analysis & stroke planning
+- `drawingbot/robot.py` – mouse drawing control
+- `drawingbot/windows.py` – Paint / Windows interaction
+- `drawingbot/config.py` – styles, speeds, quality settings
