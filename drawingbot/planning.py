@@ -1,31 +1,40 @@
-"""Image analysis and stroke-preview generation."""
+"""Image analysis, perceptual color matching, and stroke-preview generation."""
 
 import math
 import random
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .config import (
     AUTO_LINE_WIDTHS,
     LINE_WIDTH_RANGES,
+    PAINT_PALETTE,
+    PAINT_PALETTE_BY_NAME,
     QUALITY,
     STYLES,
 )
 
+# Precompute CIELAB coordinates for every MS Paint toolbar swatch
+_PALETTE_NAMES = [name for name, _ in PAINT_PALETTE]
+_PALETTE_BGR = np.array([bgr for _, bgr in PAINT_PALETTE], dtype=np.uint8)
+_PALETTE_LAB = cv2.cvtColor(
+    _PALETTE_BGR.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB
+).reshape(-1, 3).astype(np.float32)
+
 
 def adaptive_line_width(stage, points, image_width, image_height):
-    """Estimate a Paint brush size from the stroke length and drawing stage."""
+    """Choose a Paint brush-size step from stroke scale and geometric detail."""
     if points is None or len(points) < 2:
-        return AUTO_LINE_WIDTHS[stage]
+        return AUTO_LINE_WIDTHS.get(stage, 1)
 
     points = np.asarray(points, dtype=np.float32)
     segments = np.diff(points, axis=0)
     segment_lengths = np.linalg.norm(segments, axis=1)
     path_length = float(np.sum(segment_lengths))
     if path_length <= 0:
-        return AUTO_LINE_WIDTHS[stage]
+        return AUTO_LINE_WIDTHS.get(stage, 1)
 
     diagonal = math.hypot(image_width, image_height)
     normalized_length = path_length / max(diagonal, 1.0)
@@ -34,22 +43,31 @@ def adaptive_line_width(stage, points, image_width, image_height):
     bounds = np.ptp(points, axis=0)
     bounding_span = max(float(np.linalg.norm(bounds)), 1.0)
     complexity = path_length / bounding_span
-
-    if (normalized_length < 0.018
-            or normalized_segment < 0.002
-            or complexity < 1.08):
-        adjustment = -1
-    elif (normalized_length > 0.12
-            or normalized_segment > 0.018
-            or complexity > 2.5):
-        adjustment = 1
+    valid_segments = segments[segment_lengths > 1e-6]
+    if len(valid_segments) > 1:
+        directions = valid_segments / np.linalg.norm(
+            valid_segments, axis=1, keepdims=True)
+        turns = np.arccos(np.clip(
+            np.sum(directions[:-1] * directions[1:], axis=1), -1.0, 1.0))
+        mean_turn = float(np.mean(turns))
     else:
-        adjustment = 0
+        mean_turn = 0.0
 
-    minimum, maximum = LINE_WIDTH_RANGES[stage]
-    width = min(maximum, max(
-        minimum, AUTO_LINE_WIDTHS[stage] + adjustment))
-    return width
+    needs_detail = (
+        normalized_length < 0.035
+        or normalized_segment < 0.003
+        or complexity > 1.8
+        or mean_turn > math.radians(22)
+    )
+    broad_stroke = (
+        normalized_length > 0.12
+        and complexity < 1.4
+        and mean_turn < math.radians(8)
+    )
+    adjustment = -1 if needs_detail else 1 if broad_stroke else 0
+
+    minimum, maximum = LINE_WIDTH_RANGES.get(stage, (1, 3))
+    return min(maximum, max(minimum, AUTO_LINE_WIDTHS.get(stage, 1) + adjustment))
 
 
 def _path_direction(path):
@@ -136,9 +154,8 @@ def _smooth_path(points, iterations=2, strength=0.2):
 def _add_hand_wobble(points, amplitude=0.25):
     """Subtle continuous hand wobble (kept small for accuracy)."""
     points = np.asarray(points, dtype=np.float64)
-    if len(points) < 3 or amplitude <= 0:
+    if len(points) < 4 or amplitude <= 0:
         return points
-
     segments = np.diff(points, axis=0)
     lengths = np.linalg.norm(segments, axis=1)
     normals = np.zeros_like(segments)
@@ -201,7 +218,10 @@ def _hatch(gray, angle, spacing, threshold):
     diagonal = int(math.hypot(height, width))
     ts = np.arange(-diagonal / 2, diagonal / 2, 1.0)
     centre = np.array([width / 2, height / 2])
-    strokes, offset, flip = [], -diagonal / 2, False
+    strokes = []
+    offset = -diagonal / 2
+    flip = False
+
     while offset < diagonal / 2:
         local_angle = radians + random.uniform(-0.035, 0.035)
         local_dir = np.array([math.cos(local_angle), math.sin(local_angle)])
@@ -209,10 +229,10 @@ def _hatch(gray, angle, spacing, threshold):
         xi = points[:, 0].round().astype(int)
         yi = points[:, 1].round().astype(int)
         inside = (xi >= 0) & (xi < width) & (yi >= 0) & (yi < height)
-        dark = np.zeros(len(ts), np.int8)
-        dark[inside] = gray[yi[inside], xi[inside]] < threshold
-        indices = np.flatnonzero(
-            np.diff(np.concatenate(([0], dark, [0]))))
+        active = np.zeros(len(ts), np.int8)
+        active[inside] = mask[yi[inside], xi[inside]]
+        indices = np.flatnonzero(np.diff(np.concatenate(([0], active, [0]))))
+
         for start, end in zip(indices[::2], indices[1::2]):
             current = start
             while current < end:
@@ -232,23 +252,32 @@ def _hatch(gray, angle, spacing, threshold):
     return strokes
 
 
+def _hatch(gray, angle, spacing, threshold):
+    mask = (gray < threshold).astype(np.int8)
+    return _hatch_mask(
+        mask, angle, spacing, min_seg=4, continuous=False, jitter=0.35)
+
+
 def _hair_strokes(gray, threshold, step):
     blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 1.8))
     gx = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 1, 0), (0, 0), 3.5)
     gy = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 0, 1), (0, 0), 3.5)
     height, width = gray.shape
     result = []
+
     for y in range(0, height, step):
         for x in range(0, width, step):
-            if gray[y, x] >= threshold:
+            if gray[y, x] >= threshold or mag[y, x] < 8.0:
                 continue
-            px = x + random.uniform(-1, 1) * step / 2
-            py = y + random.uniform(-1, 1) * step / 2
+            px = x + random.uniform(-0.7, 0.7) * step / 2
+            py = y + random.uniform(-0.7, 0.7) * step / 2
             points = [(px, py)]
             length = random.randint(4, 7)
             for _ in range(length):
                 xi = int(min(max(px, 0), width - 1))
                 yi = int(min(max(py, 0), height - 1))
+                if gray[yi, xi] > threshold + 25 or mag[yi, xi] < 4.0:
+                    break
                 angle = math.atan2(gy[yi, xi], gx[yi, xi]) + math.pi / 2
                 angle += random.uniform(-0.2, 0.2)
                 step_len = random.uniform(2.4, 3.6)
@@ -290,6 +319,9 @@ def plan_drawing(path, style, quality):
     height, width = gray.shape
     soft = cv2.GaussianBlur(gray, (0, 0), 1.1)
     enabled_stages = STYLES[style]
+    is_color_painting = style == "Color Painting"
+    is_pencil_portrait = style == "Realistic Pencil Portrait"
+
     plan = {}
     is_anime_style = "Anime" in style or "Illustration" in style
 
@@ -365,23 +397,40 @@ def plan_drawing(path, style, quality):
         for points in plan.get(stage, [])
         if len(points) >= 2
     ]
+
+    # Assemble in exact style stage order
+    strokes = []
+    for stage in enabled_stages:
+        for points, color_name in plan.get(stage, []):
+            if len(points) >= 2:
+                strokes.append((stage, points, color_name))
+
     return strokes, (width, height)
 
 
 def render_preview(strokes, width, height, max_size=(500, 320)):
+    """Render strokes onto a white digital preview using actual Paint palette colors."""
     scale = min(max_size[0] / width, max_size[1] / height, 1.0)
     display_width = max(1, int(width * scale))
     display_height = max(1, int(height * scale))
     canvas = np.full((display_height, display_width, 3), 255, np.uint8)
+
     for stroke in strokes:
-        stage, points = stroke
+        if len(stroke) == 3:
+            stage, points, color_name = stroke
+            bgr = PAINT_PALETTE_BY_NAME.get(color_name, (30, 30, 30))
+            preview_color = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
+        else:
+            stage, points = stroke
+            preview_color = (30, 30, 30)
+
         thickness = max(
             1,
-            int(round(adaptive_line_width(
-                stage, points, width, height) * scale)),
+            int(round(adaptive_line_width(stage, points, width, height) * scale)),
         )
         preview_points = np.rint(points * scale).astype(np.int32)
         cv2.polylines(
             canvas, [preview_points], False,
-            (40, 40, 40), thickness, cv2.LINE_AA)
+            preview_color, thickness, cv2.LINE_AA)
+
     return Image.fromarray(canvas)

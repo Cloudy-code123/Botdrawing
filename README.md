@@ -1,4 +1,4 @@
-# Auto Paint Robot
+# Auto Paint Robot.
 
 The app offers a pencil-sketch drawing mode that automatically draws in Microsoft Paint.
 
@@ -13,13 +13,13 @@ The app offers a pencil-sketch drawing mode that automatically draws in Microsof
 
 ## Requirements
 
-- Windows with Microsoft Paint installed
+- Windows 10 / 11 with Microsoft Paint installed
 - Python 3.10 or later
 - Packages in `requirements.txt`
 
 ```powershell
 python -m venv .venv
-.\ .venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python bot.py
 ```
