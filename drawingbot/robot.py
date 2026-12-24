@@ -1,4 +1,4 @@
-"""Background Paint-control thread."""
+"""Background Paint-control thread with real color and tool switching."""
 
 import math
 import os
@@ -10,14 +10,16 @@ import cv2
 import numpy as np
 import pyautogui
 
-from .config import SPEEDS, STAGES
+from .config import PAINT_PALETTE_BY_NAME, SPEEDS, STAGES
 from .planning import adaptive_line_width
+from .uia import find_paint_controls
 from .windows import (
     VK_ESCAPE,
     VK_SPACE,
-    _u32,
     create_blank_canvas,
     focus_paint,
+    high_resolution_timer,
+    is_paint_foreground,
     key_down,
     launch_paint,
     mouse_down,
@@ -25,7 +27,11 @@ from .windows import (
     mouse_up,
     paint_canvas_box,
     prepare_paint_canvas,
+    reset_paint_brush_size,
+    select_paint_color,
+    select_paint_tool,
     set_paint_brush_size,
+    sleep_precise,
 )
 
 
@@ -34,7 +40,6 @@ class Stopped(Exception):
 
 
 def _curvature_at(points, index):
-    """Simple discrete curvature estimate at a point index."""
     n = len(points)
     if n < 3 or index <= 0 or index >= n - 1:
         return 0.0
@@ -44,14 +49,12 @@ def _curvature_at(points, index):
     lb = np.linalg.norm(b)
     if la < 1e-6 or lb < 1e-6:
         return 0.0
-    # Angle change
     cos_theta = np.clip(np.dot(a, b) / (la * lb), -1.0, 1.0)
     angle = math.acos(cos_theta)
     return angle / max(la + lb, 1e-6)
 
 
-def _densify_with_human_feel(mapped, base_step):
-    """Create denser points with easing and micro-tremor."""
+def _densify_with_human_feel(mapped, base_step, tremor_scale=1.0):
     if len(mapped) < 2:
         return list(mapped)
 
@@ -63,23 +66,18 @@ def _densify_with_human_feel(mapped, base_step):
         if dist < 0.5:
             continue
 
-        # More points on longer / curvier segments
         count = max(1, int(dist / max(base_step, 0.8)))
-        # Look at local curvature to slow down (more samples)
         curv = _curvature_at(mapped, i)
         if curv > 0.04:
-            count = max(count, int(count * (1.0 + min(curv * 8, 2.5))))
+            count = max(count, int(count * (1.0 + min(curv * 6, 2.0))))
 
         for j in range(1, count + 1):
             t = j / count
-            # Slight ease-in / ease-out (smoothstep)
             te = t * t * (3.0 - 2.0 * t)
             point = start + (end - start) * te
 
-            # Micro hand tremor (very small)
-            if 0.05 < t < 0.95:
-                tremor = random.uniform(0.12, 0.38)
-                # Perpendicular jitter
+            if tremor_scale > 0 and 0.08 < t < 0.92:
+                tremor = random.uniform(0.05, 0.18) * tremor_scale
                 dx, dy = end - start
                 length = math.hypot(dx, dy) or 1.0
                 nx, ny = -dy / length, dx / length
@@ -89,6 +87,15 @@ def _densify_with_human_feel(mapped, base_step):
                 ])
             dense.append(point)
     return dense
+
+
+def _unpack_stroke(stroke):
+    """Support (stage, points) or (stage, points, color_name)."""
+    if len(stroke) == 3:
+        stage, points, color_name = stroke
+        return stage, points, color_name or "Black"
+    stage, points = stroke
+    return stage, points, "Black"
 
 
 class Robot(threading.Thread):
@@ -103,6 +110,7 @@ class Robot(threading.Thread):
         self.stopping = threading.Event()
         self._space_was_down = False
         self.paint_hwnd = None
+        self._lost_focus_since = None
 
     def msg(self, *args):
         self.q.put(args)
@@ -111,6 +119,7 @@ class Robot(threading.Thread):
         self.running.clear()
 
     def resume(self):
+        self._lost_focus_since = None
         self.running.set()
 
     def stop(self):
@@ -132,12 +141,22 @@ class Robot(threading.Thread):
                     self.msg("resumed", "Resumed.")
             self._space_was_down = space_down
 
-            if (self.paint_hwnd and self.running.is_set()
-                    and _u32.GetForegroundWindow() != self.paint_hwnd):
-                self.pause()
-                self.msg(
-                    "paused",
-                    "Paint lost focus. Return to Paint, then Resume.")
+            if self.paint_hwnd and self.running.is_set():
+                if is_paint_foreground(self.paint_hwnd):
+                    self._lost_focus_since = None
+                else:
+                    now = time.monotonic()
+                    if self._lost_focus_since is None:
+                        self._lost_focus_since = now
+                    elif now - self._lost_focus_since > 0.35:
+                        if pen:
+                            mouse_up()
+                        self.pause()
+                        self.msg(
+                            "paused",
+                            "Paint lost focus. Return to Paint, then Resume.")
+            else:
+                self._lost_focus_since = None
 
             if self.stopping.is_set():
                 if pen:
@@ -163,16 +182,20 @@ class Robot(threading.Thread):
                 if not hwnd:
                     raise RuntimeError(
                         "Could not open the blank drawing canvas in Paint.")
-                if not focus_paint(hwnd, maximize=False):
+                if not focus_paint(hwnd, maximize=True):
                     raise RuntimeError(
                         "Paint opened, but could not be brought to the "
                         "foreground."
                     )
                 self.paint_hwnd = hwnd
                 prepare_paint_canvas(hwnd)
-                box = paint_canvas_box(canvas_size)
+                controls = find_paint_controls(hwnd)
+                box = paint_canvas_box(canvas_size, hwnd=hwnd, controls=controls)
             finally:
-                os.remove(canvas_path)
+                try:
+                    os.remove(canvas_path)
+                except OSError:
+                    pass
 
             box_left, box_top, box_right, box_bottom = box
             canvas_width = box_right - box_left
@@ -189,8 +212,9 @@ class Robot(threading.Thread):
                 f"Drawing {len(strokes)} strokes. "
                 "Press ESC to stop, Space to pause.")
 
-            self._draw(
-                strokes, scale, offset_x, offset_y, box, speed)
+            with high_resolution_timer():
+                self._draw(
+                    strokes, scale, offset_x, offset_y, box, speed, controls)
 
             self.msg("done", "Drawing finished!")
         except Stopped:
@@ -206,7 +230,7 @@ class Robot(threading.Thread):
             except Exception:
                 pass
 
-    def _draw(self, strokes, scale, offset_x, offset_y, box, speed_name):
+    def _draw(self, strokes, scale, offset_x, offset_y, box, speed_name, controls):
         step, (delay_min, delay_max), (pause_min, pause_max) = (
             SPEEDS[speed_name])
         box_left, box_top, box_right, box_bottom = box
@@ -217,12 +241,22 @@ class Robot(threading.Thread):
         preview_height = max(1, int(image_height * preview_scale))
         preview_canvas = np.full(
             (preview_height, preview_width, 3), 255, np.uint8)
-        total = sum(len(stroke[-1]) for stroke in strokes)
+
+        total = sum(len(_unpack_stroke(s)[1]) for s in strokes)
         done = 0
         start_time = time.time()
         last_preview = 0.0
         last_stage = -1
+        last_tool = None
+        last_color = None
         last_brush_size = 1
+
+        # Start with Pencil / Brush at clean baseline 1px
+        if select_paint_tool(controls, "brush"):
+            last_tool = "brush"
+        reset_paint_brush_size(self.paint_hwnd)
+        if select_paint_color(controls, "Black"):
+            last_color = "Black"
 
         def clamp(x, y):
             return (
@@ -231,73 +265,81 @@ class Robot(threading.Thread):
             )
 
         for stroke in strokes:
-            stage, points = stroke
+            stage, points, color_name = _unpack_stroke(stroke)
 
             self._check()
 
             if stage != last_stage:
                 last_stage = stage
-                self.msg("stage", STAGES[stage])
+                stage_name = STAGES[stage] if stage < len(STAGES) else f"Stage {stage}"
+                self.msg("stage", stage_name)
 
-            brush_size = adaptive_line_width(
+            # Use Brush for broad color underpainting/shading; Pencil for crisp details
+            desired_tool = "brush" if stage in (0, 1, 6, 7) else "pencil"
+            if desired_tool != last_tool:
+                if select_paint_tool(controls, desired_tool):
+                    last_tool = desired_tool
+                    reset_paint_brush_size(self.paint_hwnd)
+                    last_brush_size = 1
+
+            # Switch Paint color swatch when needed
+            if color_name != last_color:
+                if select_paint_color(controls, color_name):
+                    last_color = color_name
+
+            planned_brush_size = adaptive_line_width(
                 stage, points, image_width, image_height)
+            brush_size = max(
+                1, int(round(1 + (planned_brush_size - 1) * scale)))
             if brush_size != last_brush_size:
                 set_paint_brush_size(
                     self.paint_hwnd, brush_size, last_brush_size)
                 last_brush_size = brush_size
 
             mapped = points * scale + np.array([offset_x, offset_y])
-
-            dense = _densify_with_human_feel(mapped, step)
+            # Keep focal/facial details (stage 4) free of artificial tremor
+            tremor_scale = 0.0 if stage in (0, 4) else 0.7
+            dense = _densify_with_human_feel(
+                mapped, step, tremor_scale=tremor_scale)
             dense = [clamp(*point) for point in dense]
 
             if len(dense) < 2:
+                done += len(points)
                 continue
 
             start_x, start_y = dense[0]
             mouse_move(start_x, start_y)
-            # Tiny hesitation before starting a stroke (human)
-            time.sleep(random.uniform(0.008, 0.022))
+            sleep_precise(random.uniform(0.004, 0.012))
             mouse_down(start_x, start_y)
 
             try:
                 prev = dense[0]
-                for idx, (x, y) in enumerate(dense[1:]):
+                for x, y in dense[1:]:
                     self._check(pen=True)
                     mouse_move(x, y)
 
-                    # Speed depends on local step length and curvature
                     dist = math.hypot(x - prev[0], y - prev[1])
-                    # Base delay from config
                     delay = random.uniform(delay_min, delay_max)
-
-                    # Slow down on sharp turns / short segments
                     if dist < step * 0.7:
-                        delay *= random.uniform(1.15, 1.45)
+                        delay *= 1.15
                     elif dist > step * 1.8:
-                        delay *= random.uniform(0.75, 0.95)
+                        delay *= 0.8
 
-                    # Occasional micro-pause (thinking / adjusting)
-                    if random.random() < 0.012:
-                        delay += random.uniform(0.015, 0.04)
-
-                    time.sleep(max(delay, 0.004))
+                    sleep_precise(delay)
                     prev = (x, y)
             finally:
                 mouse_up()
 
-            # Natural pause between strokes
             if pause_max > 0:
-                time.sleep(random.uniform(pause_min, pause_max))
+                sleep_precise(random.uniform(pause_min, pause_max))
 
             preview_points = np.rint(
                 points * preview_scale).astype(np.int32)
-            preview_color = (40, 40, 40)
+            bgr = PAINT_PALETTE_BY_NAME.get(color_name, (40, 40, 40))
+            preview_color = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
             preview_thickness = max(
                 1,
-                int(round(adaptive_line_width(
-                    stage, points, image_width, image_height)
-                    * preview_scale)),
+                int(round(brush_size * preview_scale)),
             )
             cv2.polylines(
                 preview_canvas, [preview_points], False,
