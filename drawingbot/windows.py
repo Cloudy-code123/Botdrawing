@@ -230,8 +230,8 @@ def set_paint_brush_size(hwnd, size, current_size):
     key = "add" if size > current_size else "subtract"
     for _ in range(abs(size - current_size)):
         pyautogui.hotkey("ctrl", key)
-        time.sleep(0.015)
-    time.sleep(0.03)
+        time.sleep(0.03)
+    time.sleep(0.05)
 
 
 def key_down(virtual_key):
@@ -336,7 +336,7 @@ def launch_paint(image_path=None):
                 f"Could not open Microsoft Paint: {exc}"
             ) from exc
 
-    for _ in range(75):  # up to 15s
+    for _ in range(80):
         time.sleep(0.2)
         hwnd = find_paint_hwnd(
             abs_image, process.pid if process is not None else None
@@ -350,10 +350,13 @@ def launch_paint(image_path=None):
             elif len(current_windows) == 1 and abs_image:
                 hwnd = current_windows[0][0]
         if hwnd:
-            _u32.ShowWindow(hwnd, SW_MAXIMIZE)
-            time.sleep(0.8)
+            if image_path:
+                _size_paint_window_for_image(hwnd, image_path)
+            else:
+                _u32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+            time.sleep(0.9)
             _u32.SetForegroundWindow(hwnd)
-            time.sleep(0.4)
+            time.sleep(0.45)
             return hwnd
     return None
 
@@ -366,8 +369,8 @@ def focus_paint(hwnd, maximize=True):
         if maximize:
             _u32.ShowWindow(hwnd, SW_MAXIMIZE)
         _u32.SetForegroundWindow(hwnd)
-        time.sleep(0.25)
-        return is_paint_foreground(hwnd)
+        time.sleep(0.35)
+        return _u32.GetForegroundWindow() == hwnd
     return False
 
 
@@ -384,11 +387,13 @@ def prepare_paint_canvas(hwnd):
     _u32.SendMessageW(hwnd, WM_HSCROLL, SB_LEFT, 0)
     _u32.SendMessageW(hwnd, WM_VSCROLL, SB_TOP, 0)
 
+    # Reset zoom to 100%
     pyautogui.hotkey("ctrl", "1")
-    time.sleep(0.4)
+    time.sleep(0.55)
 
     _u32.SendMessageW(hwnd, WM_HSCROLL, SB_LEFT, 0)
     _u32.SendMessageW(hwnd, WM_VSCROLL, SB_TOP, 0)
+    time.sleep(0.15)
 
 
 def create_blank_canvas(size):
@@ -415,22 +420,51 @@ def create_blank_canvas(size):
     return path, canvas_size
 
 
-def paint_canvas_box(expected_size, hwnd=None, controls=None):
-    """Find the exact screen bounding box of Paint's drawing canvas."""
-    if controls is None and hwnd:
-        controls = find_paint_controls(hwnd)
-    if controls and controls.get("canvas_rect"):
-        left, top, right, bottom = controls["canvas_rect"]
-        if right - left >= 80 and bottom - top >= 80:
-            return (left, top, right, bottom)
+def paint_canvas_box(expected_size):
+    """Locate the white drawing area inside Paint more robustly."""
+    time.sleep(0.25)
+    screenshot = np.asarray(pyautogui.screenshot().convert("RGB"))
 
-    # Fallback: screenshot contour search (masking top ribbon)
-    try:
-        screenshot = np.asarray(pyautogui.screenshot().convert("RGB"))
-        white = cv2.inRange(
-            screenshot,
-            np.array((250, 250, 250), dtype=np.uint8),
-            np.array((255, 255, 255), dtype=np.uint8),
+    # Accept near-white pixels (handles slight UI tint / anti-alias)
+    white = cv2.inRange(
+        screenshot,
+        np.array((242, 242, 242), dtype=np.uint8),
+        np.array((255, 255, 255), dtype=np.uint8),
+    )
+    # Clean small noise
+    kernel = np.ones((5, 5), np.uint8)
+    white = cv2.morphologyEx(white, cv2.MORPH_CLOSE, kernel)
+    white = cv2.morphologyEx(white, cv2.MORPH_OPEN, kernel)
+
+    contours, _ = cv2.findContours(
+        white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    expected_ratio = expected_size[0] / max(expected_size[1], 1)
+    minimum_area = max(
+        2500, int(screenshot.shape[0] * screenshot.shape[1] * 0.0025))
+    candidates = []
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        if height < 40 or width < 40:
+            continue
+        area = width * height
+        ratio = width / height
+        ratio_error = abs(ratio - expected_ratio) / max(expected_ratio, 0.01)
+        if area >= minimum_area and ratio_error <= 0.12:
+            candidates.append((area, (x, y, x + width, y + height)))
+
+    if not candidates:
+        # Fallback: largest near-white rectangle
+        for contour in contours:
+            x, y, width, height = cv2.boundingRect(contour)
+            area = width * height
+            if area >= minimum_area:
+                candidates.append((area, (x, y, x + width, y + height)))
+
+    if not candidates:
+        raise RuntimeError(
+            "Could not locate Paint's blank canvas. Make sure Paint is visible "
+            "and not covered by another window."
         )
         # Ignore top ribbon area so light-mode toolbar never masquerades as canvas
         ribbon_cut = min(240, screenshot.shape[0] // 4)
