@@ -39,10 +39,11 @@ LINE_WIDTH_RANGES = {
 
 # Stage execution order per style (painter's order: fills first, crisp details last)
 STYLES = {
-    "Realistic Pencil Portrait": [0, 1, 2, 3, 4, 5, 6],
-    "Anime / Illustration":      [0, 1, 2, 3, 6],
-    "Light Sketch":              [0, 1, 2, 4, 6],
-    "Contour Drawing":           [0, 1, 2, 6],
+    "Color Painting":            [0, 1, 2, 3, 4],
+    "Realistic Pencil Portrait": [2, 3, 4, 5, 6, 7, 8],
+    "Anime / Illustration":      [2, 3, 4, 6, 8],
+    "Light Sketch":              [2, 3, 4, 6],
+    "Contour Drawing":           [2, 3, 8],
 }
 
 # step (pixels), (delay_min, delay_max), (pause_min, pause_max)
