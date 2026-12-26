@@ -210,8 +210,10 @@ def _adaptive_canny(gray, sigma=0.33):
     return lower, upper
 
 
-def _hatch(gray, angle, spacing, threshold):
-    height, width = gray.shape
+def _hatch_mask(mask, angle, spacing, min_seg=4, continuous=False, jitter=0.35):
+    """Fill a binary mask with parallel hatch strokes."""
+    height, width = mask.shape
+    spacing = max(spacing, 1.0)
     radians = math.radians(angle)
     direction = np.array([math.cos(radians), math.sin(radians)])
     normal = np.array([-direction[1], direction[0]])
@@ -236,13 +238,15 @@ def _hatch(gray, angle, spacing, threshold):
         for start, end in zip(indices[::2], indices[1::2]):
             current = start
             while current < end:
-                next_point = min(end, current + random.randint(16, 44))
-                if next_point - current >= 4:
+                if continuous:
+                    next_point = end
+                else:
+                    next_point = min(end, current + random.randint(16, 44))
+                if next_point - current >= min_seg:
                     segment = points[[current, next_point - 1]].copy()
-                    mid = 0.5 * (segment[0] + segment[1])
-                    wobble = normal * random.uniform(-0.45, 0.45)
-                    segment[0] = segment[0] * 0.98 + mid * 0.02 + wobble * 0.25
-                    segment[1] = segment[1] * 0.98 + mid * 0.02 - wobble * 0.25
+                    wobble = normal * random.uniform(-jitter, jitter)
+                    segment[0] += wobble * 0.25
+                    segment[1] -= wobble * 0.25
                     strokes.append(segment[::-1] if flip else segment)
                 if next_point >= end:
                     break
@@ -262,6 +266,7 @@ def _hair_strokes(gray, threshold, step):
     blurred = np.float32(cv2.GaussianBlur(gray, (0, 0), 1.8))
     gx = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 1, 0), (0, 0), 3.5)
     gy = cv2.GaussianBlur(cv2.Sobel(blurred, cv2.CV_32F, 0, 1), (0, 0), 3.5)
+    mag = np.hypot(gx, gy)
     height, width = gray.shape
     result = []
 
@@ -332,11 +337,11 @@ def plan_drawing(path, style, quality):
         cv2.MORPH_CLOSE,
         np.ones((3, 3), dtype=np.uint8),
     )
-    plan[0] = _contour_paths(clean_edges, 42, 3.6, wobble=0.18)
+    plan[2] = _contour_paths(clean_edges, 42, 3.6, wobble=0.18)
 
     # Outlines
     low2, high2 = _adaptive_canny(soft, sigma=0.28)
-    plan[1] = _contour_paths(
+    plan[3] = _contour_paths(
         cv2.Canny(soft, max(20, low2), high2), 16, 1.4, wobble=0.2)
 
     # Facial / central detail
@@ -362,50 +367,96 @@ def plan_drawing(path, style, quality):
     fine = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 25, 80)
     face_edges = _contour_paths(
         cv2.bitwise_and(fine, mask), 6, 0.75, wobble=0.15)
-    plan[2] = face_edges
+    plan[4] = face_edges
 
     # Hair / texture (lighter on anime style)
     if is_anime_style:
-        plan[3] = _hair_strokes(
+        plan[5] = _hair_strokes(
             gray, 115, max(7, int(8 * spacing_factor)))
     else:
-        plan[3] = _hair_strokes(
+        plan[5] = _hair_strokes(
             gray, 105, max(5, int(6.2 * spacing_factor)))
 
     # Shading — reduced for anime/illustration (flat colors)
     if is_anime_style:
-        plan[4] = _hatch(soft, 45, 11 * spacing_factor, 190)
-        plan[5] = _hatch(soft, 135, 9 * spacing_factor, 100)
+        plan[6] = _hatch(soft, 45, 11 * spacing_factor, 190)
+        plan[7] = _hatch(soft, 135, 9 * spacing_factor, 100)
     else:
-        plan[4] = (
+        plan[6] = (
             _hatch(soft, 45, 8.2 * spacing_factor, 195)
             + _hatch(soft, 135, 10.2 * spacing_factor, 155)
         )
-        plan[5] = (
+        plan[7] = (
             _hatch(soft, 135, 6.3 * spacing_factor, 115)
             + _hatch(soft, 20, 5.6 * spacing_factor, 65)
         )
 
     # Final fine details
-    plan[6] = _contour_paths(
+    plan[8] = _contour_paths(
         cv2.Canny(gray, 70, 160), 14, 1.1, wobble=0.16)
 
-    strokes = [
-        (stage, points)
-        for stage in range(7)
-        if stage in enabled_stages
-        for points in plan.get(stage, [])
-        if len(points) >= 2
-    ]
+    # Color fills: one hatch layer per palette swatch present in the image
+    if is_color_painting:
+        labels = _palette_labels(image)
+        plan[0] = _color_fills(labels, 50, 6.0 * spacing_factor)
+        plan[1] = _color_fills(labels, 135, 9.0 * spacing_factor, dark_only=gray)
 
-    # Assemble in exact style stage order
     strokes = []
     for stage in enabled_stages:
-        for points, color_name in plan.get(stage, []):
+        for item in plan.get(stage, []):
+            if is_color_painting and stage in (0, 1):
+                points, color_name = item
+            else:
+                points = item
+                color_name = (
+                    _sample_color_name(image, points)
+                    if is_color_painting and stage != 8 else "Black")
             if len(points) >= 2:
                 strokes.append((stage, points, color_name))
 
     return strokes, (width, height)
+
+
+def _palette_labels(image):
+    """Index of the closest Paint swatch (CIELAB) for every pixel."""
+    small = cv2.GaussianBlur(image, (0, 0), 1.5)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    dist = np.linalg.norm(
+        lab[:, :, None, :] - _PALETTE_LAB[None, None, :, :], axis=3)
+    return np.argmin(dist, axis=2)
+
+
+def _color_fills(labels, angle, spacing, dark_only=None):
+    """Hatch every non-white palette region in its own swatch color."""
+    white = _PALETTE_NAMES.index("White")
+    result = []
+    for index, name in enumerate(_PALETTE_NAMES):
+        if index == white:
+            continue
+        mask = (labels == index)
+        if dark_only is not None:
+            mask &= dark_only < 140
+        mask = cv2.morphologyEx(
+            mask.astype(np.uint8), cv2.MORPH_OPEN,
+            np.ones((3, 3), np.uint8)).astype(np.int8)
+        if mask.sum() < 40:
+            continue
+        for stroke in _hatch_mask(
+                mask, angle, spacing, min_seg=3, continuous=False, jitter=0.2):
+            result.append((stroke, name))
+    return result
+
+
+def _sample_color_name(image, points):
+    """Closest Paint swatch to the image color under a stroke's midpoint."""
+    height, width = image.shape[:2]
+    x, y = points[len(points) // 2]
+    x = int(min(max(x, 0), width - 1))
+    y = int(min(max(y, 0), height - 1))
+    pixel = image[y:y + 1, x:x + 1]
+    lab = cv2.cvtColor(pixel, cv2.COLOR_BGR2LAB).reshape(3).astype(np.float32)
+    return _PALETTE_NAMES[int(np.argmin(
+        np.linalg.norm(_PALETTE_LAB - lab, axis=1)))]
 
 
 def render_preview(strokes, width, height, max_size=(500, 320)):
